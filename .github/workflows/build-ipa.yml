@@ -1,0 +1,57 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tạo icon và asset catalog
+        run: |
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          base64 --decode < icon.b64 > Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          cat > Assets.xcassets/Contents.json <<'JSON'
+          {"info":{"author":"xcode","version":1}}
+          JSON
+          cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {"images":[{"filename":"icon-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          JSON
+
+      - name: Cài XcodeGen và tạo project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (chưa ký)
+        run: |
+          xcodebuild -project Messenger.xcodeproj -scheme Messenger \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Đóng gói IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Messenger.app Payload/
+          zip -qr Messenger.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Messenger-ipa
+          path: Messenger.ipa
+
+      - name: Tạo Release để tải trực tiếp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" Messenger.ipa \
+            --title "Messenger build ${{ github.run_number }}" \
+            --notes "IPA chưa ký, cài bằng SideStore."
