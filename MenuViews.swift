@@ -1,0 +1,420 @@
+import SwiftUI
+import PhotosUI
+
+// MARK: - Tab Menu
+
+struct MenuView: View {
+    @EnvironmentObject var store: Store
+    @State private var showProfile = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    Text("Menu")
+                        .font(.system(size: 34, weight: .bold))
+                        .foregroundColor(.white)
+
+                    menuCard {
+                        Button {
+                            showProfile = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                AvatarView(file: store.data.me.avatarFile, size: 44)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(store.data.me.name).font(.system(size: 20)).foregroundColor(.white)
+                                    Text("Chuyển trang cá nhân").font(.system(size: 14)).foregroundColor(.gray)
+                                }
+                                Spacer()
+                            }
+                            .padding(14)
+                        }
+                        menuRow("gearshape.fill", "Cài đặt")
+                    }
+
+                    menuCard {
+                        NavigationLink {
+                            SchedulerView()
+                        } label: {
+                            menuRow("calendar.badge.clock", "Đặt lịch tin nhắn")
+                        }
+                        NavigationLink {
+                            RulesView()
+                        } label: {
+                            menuRow("arrowshape.turn.up.left.fill", "Trả lời tự động")
+                        }
+                    }
+
+                    menuCard {
+                        menuRow("person.3.fill", "Cộng đồng")
+                        menuRow("bubble.left.fill", "Tin nhắn đang chờ")
+                        menuRow("archivebox.fill", "Kho lưu trữ")
+                    }
+                }
+                .padding(14)
+            }
+            .background(Color.black)
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .sheet(isPresented: $showProfile) {
+            MyProfileEditor()
+        }
+    }
+
+    private func menuCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Color(white: 0.14))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func menuRow(_ icon: String, _ title: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).frame(width: 30).foregroundColor(.white)
+            Text(title).font(.system(size: 18)).foregroundColor(.white)
+            Spacer()
+            Image(systemName: "chevron.right").foregroundColor(.gray)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 15)
+        .contentShape(Rectangle())
+    }
+}
+
+struct MyProfileEditor: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var avatarFile: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    AvatarPicker(file: $avatarFile)
+                }
+                Section("Tên hiển thị của bạn") {
+                    TextField("Tên", text: $name)
+                }
+            }
+            .navigationTitle("Trang cá nhân")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        store.data.me.name = name.trimmed.isEmpty ? "Tôi" : name.trimmed
+                        store.data.me.avatarFile = avatarFile
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                name = store.data.me.name
+                avatarFile = store.data.me.avatarFile
+            }
+        }
+    }
+}
+
+// MARK: - Đặt lịch tin nhắn
+
+struct SchedulerView: View {
+    @EnvironmentObject var store: Store
+    @State private var chatID: UUID? = nil
+    @State private var senderID: UUID? = nil
+    @State private var text = ""
+    @State private var date = Date().addingTimeInterval(300)
+    @State private var alertText: String? = nil
+
+    private var selectedChat: Chat? {
+        guard let id = chatID else { return nil }
+        return store.chat(id)
+    }
+
+    private var sortedSchedules: [Schedule] {
+        store.data.schedules.sorted { ($0.date, $0.created) < ($1.date, $1.created) }
+    }
+
+    var body: some View {
+        Form {
+            Section("Tạo lịch") {
+                Picker("Đoạn chat", selection: $chatID) {
+                    Text("Chọn…").tag(nil as UUID?)
+                    ForEach(store.data.chats) { c in
+                        Text(store.title(c)).tag(c.id as UUID?)
+                    }
+                }
+                if let c = selectedChat, c.kind == .group {
+                    Picker("Người gửi", selection: $senderID) {
+                        Text("Thành viên đầu tiên").tag(nil as UUID?)
+                        ForEach(c.memberIDs, id: \.self) { pid in
+                            Text(store.displayName(c, pid)).tag(pid as UUID?)
+                        }
+                    }
+                }
+                TextField("Nội dung tin nhắn", text: $text, axis: .vertical)
+                    .lineLimit(2...6)
+                DatePicker("Thời gian", selection: $date, in: Date()...,
+                           displayedComponents: [.date, .hourAndMinute])
+                Button {
+                    addSchedule()
+                } label: {
+                    Label("Thêm lịch", systemImage: "plus")
+                }
+                Button("Gửi thông báo thử (sau 5 giây)") { sendTest() }
+            }
+            Section("Danh sách lịch") {
+                if sortedSchedules.isEmpty {
+                    Text("Chưa có lịch nào.").foregroundColor(.gray)
+                }
+                ForEach(sortedSchedules) { s in
+                    if let c = store.chat(s.chatID) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(c.kind == .group ? store.displayName(c, s.senderID) + " · " + store.title(c)
+                                                  : store.title(c))
+                                .font(.headline)
+                            Text(s.text)
+                            HStack {
+                                Text(s.date, format: .dateTime.day().month().year().hour().minute())
+                                    .font(.caption)
+                                    .foregroundColor(.gray)
+                                Spacer()
+                                Text(s.delivered ? "Đã gửi" : "Đang chờ")
+                                    .font(.caption)
+                                    .foregroundColor(s.delivered ? Color.green : messengerBlue)
+                            }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    let list = sortedSchedules
+                    let ids = offsets.map { list[$0].id }
+                    store.deleteSchedules(ids)
+                }
+            }
+        }
+        .navigationTitle("Đặt lịch tin nhắn")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Thông báo",
+               isPresented: Binding(get: { alertText != nil },
+                                    set: { if !$0 { alertText = nil } }),
+               actions: { Button("OK", role: .cancel) { } },
+               message: { Text(alertText ?? "") })
+    }
+
+    private func resolveSender(_ c: Chat) -> UUID? {
+        if c.kind == .person { return c.personID }
+        return senderID ?? c.memberIDs.first
+    }
+
+    private func addSchedule() {
+        guard let c = selectedChat else {
+            alertText = "Hãy chọn đoạn chat."
+            return
+        }
+        guard let sender = resolveSender(c) else {
+            alertText = "Đoạn chat này chưa có thành viên."
+            return
+        }
+        let t = text.trimmed
+        guard !t.isEmpty else {
+            alertText = "Vui lòng nhập nội dung tin nhắn."
+            return
+        }
+        guard date > Date() else {
+            alertText = "Thời gian phải ở tương lai."
+            return
+        }
+        Task { @MainActor in
+            let granted = await NotificationManager.requestPermission()
+            guard granted else {
+                alertText = "Cần cho phép thông báo trong Cài đặt → Thông báo → Messenger."
+                return
+            }
+            store.addSchedule(Schedule(chatID: c.id, senderID: sender, text: t, date: date))
+            text = ""
+            alertText = "Đã lưu lịch. Đến giờ sẽ có thông báo và tin nhắn xuất hiện trong đoạn chat."
+        }
+    }
+
+    private func sendTest() {
+        Task { @MainActor in
+            let granted = await NotificationManager.requestPermission()
+            guard granted else {
+                alertText = "Cần cho phép thông báo trong Cài đặt."
+                return
+            }
+            if let c = selectedChat, let sender = resolveSender(c) {
+                let body = text.trimmed.isEmpty ? "Thông báo thử" : text.trimmed
+                await NotificationManager.sendTest(
+                    title: store.displayName(c, sender),
+                    subtitle: c.kind == .group ? "Đến " + store.title(c) : "",
+                    body: body)
+            } else {
+                await NotificationManager.sendTest(title: "Messenger", subtitle: "", body: "Thông báo thử")
+            }
+            alertText = "Thông báo thử sẽ hiện sau 5 giây. Hãy khóa màn hình hoặc thoát app để xem."
+        }
+    }
+}
+
+// MARK: - Trả lời tự động
+
+struct RulesView: View {
+    @EnvironmentObject var store: Store
+    @State private var editing: IDBox? = nil
+
+    var body: some View {
+        List {
+            Section {
+                Text("Khi bạn nhắn đúng nội dung (không phân biệt hoa thường) trong đoạn chat, người dùng giả sẽ hiện \"đang nhập…\" rồi tự trả lời. Mỗi dòng trong phần trả lời là một tin nhắn riêng.")
+                    .font(.footnote)
+                    .foregroundColor(.gray)
+            }
+            Section("Quy tắc") {
+                if store.data.rules.isEmpty {
+                    Text("Chưa có quy tắc nào. Nhấn + để thêm.").foregroundColor(.gray)
+                }
+                ForEach(store.data.rules) { r in
+                    Button {
+                        editing = IDBox(id: r.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("Bạn nhắn: “\(r.trigger)”").foregroundColor(.primary)
+                                Spacer()
+                                if !r.enabled {
+                                    Text("Tắt").font(.caption).foregroundColor(.gray)
+                                }
+                            }
+                            Text("Trả lời: " + r.replies.joined(separator: " / "))
+                                .font(.footnote)
+                                .foregroundColor(.gray)
+                                .lineLimit(2)
+                            Text(scopeText(r)).font(.caption2).foregroundColor(messengerBlue)
+                        }
+                    }
+                }
+                .onDelete { offsets in store.deleteRules(at: offsets) }
+            }
+        }
+        .navigationTitle("Trả lời tự động")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    editing = IDBox(id: UUID())
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .sheet(item: $editing) { box in
+            RuleEditor(ruleID: box.id)
+        }
+    }
+
+    private func scopeText(_ r: AutoRule) -> String {
+        if let cid = r.chatID, let c = store.chat(cid) { return "Áp dụng cho: " + store.title(c) }
+        return "Áp dụng cho: mọi đoạn chat"
+    }
+}
+
+struct RuleEditor: View {
+    let ruleID: UUID
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var chatID: UUID? = nil
+    @State private var senderID: UUID? = nil
+    @State private var trigger = ""
+    @State private var repliesText = ""
+    @State private var enabled = true
+
+    private var isExisting: Bool {
+        store.data.rules.contains { $0.id == ruleID }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Khi bạn nhắn đúng") {
+                    TextField("Ví dụ: mai đi chơi", text: $trigger, axis: .vertical)
+                }
+                Section("Người dùng giả trả lời (mỗi dòng một tin nhắn)") {
+                    TextEditor(text: $repliesText)
+                        .frame(minHeight: 110)
+                }
+                Section("Áp dụng") {
+                    Picker("Đoạn chat", selection: $chatID) {
+                        Text("Mọi đoạn chat").tag(nil as UUID?)
+                        ForEach(store.data.chats) { c in
+                            Text(store.title(c)).tag(c.id as UUID?)
+                        }
+                    }
+                    Picker("Người trả lời", selection: $senderID) {
+                        Text("Tự động").tag(nil as UUID?)
+                        ForEach(store.data.people) { p in
+                            Text(p.name).tag(p.id as UUID?)
+                        }
+                    }
+                    Toggle("Đang bật", isOn: $enabled)
+                }
+                if isExisting {
+                    Section {
+                        Button("Xóa quy tắc", role: .destructive) {
+                            if let i = store.data.rules.firstIndex(where: { $0.id == ruleID }) {
+                                store.deleteRules(at: IndexSet(integer: i))
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .navigationTitle(isExisting ? "Sửa quy tắc" : "Quy tắc mới")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        let lines = repliesText.components(separatedBy: "\n")
+                            .map { $0.trimmed }
+                            .filter { !$0.isEmpty }
+                        store.saveRule(AutoRule(id: ruleID, chatID: chatID, senderID: senderID,
+                                                trigger: trigger.trimmed, replies: lines, enabled: enabled))
+                        dismiss()
+                    }
+                    .disabled(trigger.trimmed.isEmpty || repliesText.trimmed.isEmpty)
+                }
+            }
+            .onAppear {
+                if let r = store.data.rules.first(where: { $0.id == ruleID }) {
+                    chatID = r.chatID
+                    senderID = r.senderID
+                    trigger = r.trigger
+                    repliesText = r.replies.joined(separator: "\n")
+                    enabled = r.enabled
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Tab Thông báo
+
+struct NotificationsView: View {
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Image(systemName: "bell.fill").font(.system(size: 40)).foregroundColor(.gray)
+                Text("Chưa có thông báo mới.").foregroundColor(.gray)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .navigationTitle("Thông báo")
+        }
+    }
+}
