@@ -16,6 +16,7 @@ struct ChatView: View {
     @State private var showSettings = false
     @State private var showEmoji = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var statusShownFor: UUID? = nil
 
     init(chatID: UUID) {
         self.chatID = chatID
@@ -127,11 +128,13 @@ struct ChatView: View {
     // MARK: Tin nhắn
 
     private func messagesView(_ chat: Chat) -> some View {
-        ScrollViewReader { proxy in
+        let lastMine = chat.messages.lastIndex { $0.senderID == nil && $0.system != true }
+        let lastMineID: UUID? = lastMine.map { chat.messages[$0].id }
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(chat.messages.enumerated()), id: \.element.id) { index, m in
-                        messageRow(chat, index: index, m: m)
+                        messageRow(chat, index: index, m: m, lastMine: lastMine)
                     }
                     if let typer = store.typing[chatID] {
                         HStack(alignment: .bottom, spacing: 6) {
@@ -140,23 +143,32 @@ struct ChatView: View {
                             Spacer(minLength: 60)
                         }
                         .padding(.top, 6)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
+                .animation(.spring(response: 0.35, dampingFraction: 0.86), value: chat.messages.count)
+                .animation(.easeOut(duration: 0.25), value: store.typing[chatID])
             }
             .scrollDismissesKeyboard(.interactively)
             .onAppear { scrollToBottom(proxy, animated: false) }
             .onChange(of: chat.messages.count) { _ in scrollToBottom(proxy, animated: true) }
             .onChange(of: store.typing[chatID]) { _ in scrollToBottom(proxy, animated: true) }
         }
+        .task(id: lastMineID) {
+            statusShownFor = nil
+            guard let id = lastMineID else { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            withAnimation(.easeIn(duration: 0.2)) { statusShownFor = id }
+        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
         DispatchQueue.main.async {
             if animated {
-                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
             } else {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
@@ -164,13 +176,15 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func messageRow(_ chat: Chat, index: Int, m: Message) -> some View {
+    private func messageRow(_ chat: Chat, index: Int, m: Message, lastMine: Int?) -> some View {
         let prev: Message? = index > 0 ? chat.messages[index - 1] : nil
         let next: Message? = index + 1 < chat.messages.count ? chat.messages[index + 1] : nil
         let mine = m.senderID == nil
         let showTime = prev == nil || m.date.timeIntervalSince(prev!.date) > 3600
-        let lastOfRun = next == nil || next!.senderID != m.senderID || next!.date.timeIntervalSince(m.date) > 3600
-        let newRun = prev != nil && prev!.senderID != m.senderID
+        let firstOfRun = prev == nil || showTime || prev!.senderID != m.senderID || prev!.system == true
+        let lastOfRun = next == nil || next!.senderID != m.senderID
+            || next!.date.timeIntervalSince(m.date) > 3600 || next!.system == true
+        let isLastMine = mine && lastMine == index
 
         if showTime {
             Text(Fmt.separator(m.date))
@@ -178,40 +192,79 @@ struct ChatView: View {
                 .foregroundColor(.gray)
                 .padding(.vertical, 10)
         }
-        HStack(alignment: .bottom, spacing: 6) {
-            if mine {
-                Spacer(minLength: 60)
-            } else {
-                if lastOfRun {
-                    AvatarView(file: store.person(m.senderID)?.avatarFile, size: 28)
+        if m.system == true {
+            Text(m.text)
+                .font(.system(size: 12))
+                .foregroundColor(.gray)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 20)
+        } else {
+            HStack(alignment: .bottom, spacing: 6) {
+                if mine {
+                    Spacer(minLength: 60)
                 } else {
-                    Color.clear.frame(width: 28, height: 28)
+                    if lastOfRun {
+                        AvatarView(file: store.person(m.senderID)?.avatarFile, size: 28)
+                    } else {
+                        Color.clear.frame(width: 28, height: 28)
+                    }
                 }
+                bubble(chat, m, mine, firstOfRun, lastOfRun)
+                if !mine { Spacer(minLength: 60) }
             }
-            bubble(chat, m, mine)
-            if !mine { Spacer(minLength: 60) }
+            .padding(.top, (firstOfRun && prev != nil) ? 6 : 0)
+            .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                    removal: .opacity))
+            if isLastMine && statusShownFor == m.id {
+                HStack {
+                    Spacer()
+                    if m.seen == true {
+                        AvatarView(file: store.person(store.participants(chat).first)?.avatarFile, size: 14)
+                    } else {
+                        Text("Đã gửi").font(.system(size: 11)).foregroundColor(.gray)
+                    }
+                }
+                .padding(.trailing, 4)
+                .padding(.top, 2)
+                .transition(.opacity)
+            }
         }
-        .padding(.top, newRun ? 6 : 0)
     }
 
     @ViewBuilder
-    private func bubble(_ chat: Chat, _ m: Message, _ mine: Bool) -> some View {
+    private func bubble(_ chat: Chat, _ m: Message, _ mine: Bool, _ first: Bool, _ last: Bool) -> some View {
+        let big: CGFloat = 19
+        let small: CGFloat = 5
+        let shape = BubbleShape(tl: (!mine && !first) ? small : big,
+                                tr: (mine && !first) ? small : big,
+                                bl: (!mine && !last) ? small : big,
+                                br: (mine && !last) ? small : big)
         Group {
-            if m.isLike {
+            if m.removed == true {
+                Text(mine ? "Bạn đã xóa một tin nhắn" : store.displayName(chat, m.senderID) + " đã gỡ một tin nhắn")
+                    .italic()
+                    .font(.system(size: 14))
+                    .foregroundColor(.gray)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .overlay(shape.stroke(Color(white: 0.4), lineWidth: 1))
+            } else if m.isLike {
                 Text(chat.quickEmoji).font(.system(size: 56))
             } else if let file = m.imageFile, let img = ImageStore.load(file) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
                     .frame(width: 220, height: 260)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .clipShape(shape)
             } else {
                 Text(m.text)
                     .foregroundColor(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(mine ? themeColor(chat) : Color(white: 0.2))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .clipShape(shape)
             }
         }
         .contextMenu {
@@ -225,7 +278,7 @@ struct ChatView: View {
             Button(role: .destructive) {
                 store.deleteMessage(chat.id, m.id)
             } label: {
-                Label("Xóa", systemImage: "trash")
+                Label(m.removed == true ? "Xóa hẳn" : "Gỡ tin nhắn", systemImage: "trash")
             }
         }
     }
@@ -236,17 +289,21 @@ struct ChatView: View {
         let color = themeColor(chat)
         let empty = text.trimmed.isEmpty
         return HStack(spacing: 14) {
-            Button { } label: {
-                Image(systemName: "plus.circle.fill").font(.system(size: 28))
-            }
-            Button { } label: {
-                Image(systemName: "camera.fill").font(.system(size: 24))
-            }
-            PhotosPicker(selection: $photoItem, matching: .images) {
-                Image(systemName: "photo.fill").font(.system(size: 24))
-            }
-            Button { } label: {
-                Image(systemName: "mic.fill").font(.system(size: 24))
+            if empty {
+                Button { } label: {
+                    Image(systemName: "plus.circle.fill").font(.system(size: 28))
+                }
+                Button { } label: {
+                    Image(systemName: "camera.fill").font(.system(size: 24))
+                }
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Image(systemName: "photo.fill").font(.system(size: 24))
+                }
+                Button { } label: {
+                    Image(systemName: "mic.fill").font(.system(size: 24))
+                }
+            } else {
+                Image(systemName: "chevron.right").font(.system(size: 20, weight: .semibold))
             }
             HStack(spacing: 6) {
                 TextField("Aa", text: $text, axis: .vertical)
@@ -272,10 +329,16 @@ struct ChatView: View {
                 Button {
                     sendText()
                 } label: {
-                    Image(systemName: "paperplane.fill").font(.system(size: 24))
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(color)
+                        .clipShape(Circle())
                 }
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: empty)
         .foregroundColor(color)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
