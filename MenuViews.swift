@@ -126,6 +126,7 @@ struct SchedulerView: View {
     @State private var senderID: UUID? = nil
     @State private var text = ""
     @State private var date = Date().addingTimeInterval(300)
+    @State private var imageFile: String? = nil
     @State private var alertText: String? = nil
 
     private var selectedChat: Chat? {
@@ -133,8 +134,15 @@ struct SchedulerView: View {
         return store.chat(id)
     }
 
+    private var planned: [UUID: PlannedItem] { store.plan() }
+
     private var sortedSchedules: [Schedule] {
-        store.data.schedules.sorted { ($0.date, $0.created) < ($1.date, $1.created) }
+        let p = planned
+        return store.data.schedules.sorted {
+            let a = p[$0.id]?.fire ?? $0.date
+            let b = p[$1.id]?.fire ?? $1.date
+            return a < b
+        }
     }
 
     var body: some View {
@@ -154,8 +162,9 @@ struct SchedulerView: View {
                         }
                     }
                 }
-                TextField("Nội dung tin nhắn", text: $text, axis: .vertical)
+                TextField("Nội dung tin nhắn (có thể để trống nếu gửi ảnh)", text: $text, axis: .vertical)
                     .lineLimit(2...6)
+                ImageAttachPicker(file: $imageFile)
                 DatePicker("Thời gian", selection: $date, in: Date()...,
                            displayedComponents: [.date, .hourAndMinute])
                 Button {
@@ -165,7 +174,8 @@ struct SchedulerView: View {
                 }
                 Button("Gửi thông báo thử (sau 5 giây)") { sendTest() }
             }
-            Section("Danh sách lịch") {
+            Section(header: Text("Danh sách lịch"),
+                    footer: Text("Các tin cùng đoạn chat và cùng phút sẽ hiện lần lượt theo thứ tự bạn tạo. Tin đầu đúng giờ, các tin sau cách nhau theo độ dài tin nhắn và có ba chấm \"đang nhập\" ở giữa. Giờ hiển thị là giờ tin thực sự xuất hiện.")) {
                 if sortedSchedules.isEmpty {
                     Text("Chưa có lịch nào.").foregroundColor(.gray)
                 }
@@ -175,9 +185,10 @@ struct SchedulerView: View {
                             Text(c.kind == .group ? store.displayName(c, s.senderID) + " · " + store.title(c)
                                                   : store.title(c))
                                 .font(.headline)
-                            Text(s.text)
+                            Text(s.imageFile != nil ? (s.text.isEmpty ? "🖼 Ảnh" : s.text + " + 🖼 Ảnh") : s.text)
                             HStack {
-                                Text(s.date, format: .dateTime.day().month().year().hour().minute())
+                                Text(planned[s.id]?.fire ?? s.date,
+                                     format: .dateTime.day().month().year().hour().minute().second())
                                     .font(.caption)
                                     .foregroundColor(.gray)
                                 Spacer()
@@ -219,8 +230,9 @@ struct SchedulerView: View {
             return
         }
         let t = text.trimmed
-        guard !t.isEmpty else {
-            alertText = "Vui lòng nhập nội dung tin nhắn."
+        let attached = imageFile
+        guard !t.isEmpty || attached != nil else {
+            alertText = "Vui lòng nhập nội dung hoặc chọn ảnh."
             return
         }
         guard date > Date() else {
@@ -233,8 +245,9 @@ struct SchedulerView: View {
                 alertText = "Cần cho phép thông báo trong Cài đặt → Thông báo → Messenger."
                 return
             }
-            store.addSchedule(Schedule(chatID: c.id, senderID: sender, text: t, date: date))
+            store.addSchedule(chatID: c.id, senderID: sender, text: t, imageFile: attached, date: date)
             text = ""
+            imageFile = nil
             alertText = "Đã lưu lịch. Đến giờ sẽ có thông báo và tin nhắn xuất hiện trong đoạn chat."
         }
     }
@@ -289,7 +302,7 @@ struct RulesView: View {
                                     Text("Tắt").font(.caption).foregroundColor(.gray)
                                 }
                             }
-                            Text("Trả lời: " + r.replies.joined(separator: " / "))
+                            Text("Trả lời: " + r.replies.joined(separator: " / ") + (r.imageFile != nil ? " + 🖼 Ảnh" : ""))
                                 .font(.footnote)
                                 .foregroundColor(.gray)
                                 .lineLimit(2)
@@ -330,6 +343,7 @@ struct RuleEditor: View {
     @State private var senderID: UUID? = nil
     @State private var trigger = ""
     @State private var repliesText = ""
+    @State private var imageFile: String? = nil
     @State private var enabled = true
 
     private var isExisting: Bool {
@@ -345,6 +359,9 @@ struct RuleEditor: View {
                 Section("Người dùng giả trả lời (mỗi dòng một tin nhắn)") {
                     TextEditor(text: $repliesText)
                         .frame(minHeight: 110)
+                }
+                Section("Ảnh gửi kèm (người dùng giả gửi ảnh sau các tin chữ)") {
+                    ImageAttachPicker(file: $imageFile)
                 }
                 Section("Áp dụng") {
                     Picker("Đoạn chat", selection: $chatID) {
@@ -384,10 +401,11 @@ struct RuleEditor: View {
                             .map { $0.trimmed }
                             .filter { !$0.isEmpty }
                         store.saveRule(AutoRule(id: ruleID, chatID: chatID, senderID: senderID,
-                                                trigger: trigger.trimmed, replies: lines, enabled: enabled))
+                                                trigger: trigger.trimmed, replies: lines, enabled: enabled,
+                                                imageFile: imageFile))
                         dismiss()
                     }
-                    .disabled(trigger.trimmed.isEmpty || repliesText.trimmed.isEmpty)
+                    .disabled(trigger.trimmed.isEmpty || (repliesText.trimmed.isEmpty && imageFile == nil))
                 }
             }
             .onAppear {
@@ -396,6 +414,7 @@ struct RuleEditor: View {
                     senderID = r.senderID
                     trigger = r.trigger
                     repliesText = r.replies.joined(separator: "\n")
+                    imageFile = r.imageFile
                     enabled = r.enabled
                 }
             }
