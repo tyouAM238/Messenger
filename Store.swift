@@ -104,6 +104,9 @@ struct Message: Identifiable, Codable, Equatable {
     var imageFile: String?
     var date: Date
     var isLike: Bool = false
+    var seen: Bool?
+    var removed: Bool?
+    var system: Bool?
 }
 
 struct Person: Identifiable, Codable, Equatable {
@@ -112,6 +115,7 @@ struct Person: Identifiable, Codable, Equatable {
     var avatarFile: String?
     var facebookURL: String = ""
     var note: String = ""
+    var noteSong: String?
 }
 
 struct Chat: Identifiable, Codable, Equatable {
@@ -142,6 +146,7 @@ struct AutoRule: Identifiable, Codable, Equatable {
     var trigger: String
     var replies: [String]
     var enabled: Bool = true
+    var imageFile: String?
 }
 
 struct Schedule: Identifiable, Codable, Equatable {
@@ -152,12 +157,19 @@ struct Schedule: Identifiable, Codable, Equatable {
     var date: Date
     var created = Date()
     var delivered: Bool = false
+    var imageFile: String?
+}
+
+struct PlannedItem {
+    var fire: Date
+    var typingStart: Date?
 }
 
 struct MyProfile: Codable, Equatable {
     var name: String = "Tôi"
     var avatarFile: String?
     var note: String = ""
+    var noteSong: String?
 }
 
 struct AppData: Codable {
@@ -292,6 +304,7 @@ final class Store: ObservableObject {
     @Published var typing: [UUID: UUID] = [:]     // chatID → người đang nhập
     @Published var openChatID: UUID? = nil
     @Published var openRequest: UUID? = nil
+    private var schedTypingChats = Set<UUID>()
 
     private let fileURL: URL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -354,6 +367,10 @@ final class Store: ObservableObject {
 
     func preview(_ chat: Chat) -> String {
         guard let m = chat.messages.last else { return "Hãy bắt đầu đoạn chat" }
+        if m.system == true { return m.text }
+        if m.removed == true {
+            return m.senderID == nil ? "Bạn đã xóa một tin nhắn" : "Một tin nhắn đã bị gỡ"
+        }
         if m.imageFile != nil {
             return m.senderID == nil ? "Bạn đã gửi một ảnh." : "Đã gửi một ảnh."
         }
@@ -457,22 +474,28 @@ final class Store: ObservableObject {
     func setTheme(_ id: UUID, _ index: Int) {
         guard let i = idx(id) else { return }
         data.chats[i].themeIndex = index
+        let name = index >= 0 && index < chatThemeNames.count ? chatThemeNames[index] : ""
+        appendSystem(id, "Bạn đã thay đổi màu của đoạn chat thành \(name).")
     }
 
     func setBackground(_ id: UUID, index: Int) {
         guard let i = idx(id) else { return }
         data.chats[i].backgroundIndex = index
         data.chats[i].backgroundFile = nil
+        let name = index >= 0 && index < chatBackgroundNames.count ? chatBackgroundNames[index] : ""
+        appendSystem(id, "Bạn đã thay đổi chủ đề của đoạn chat thành \(name).")
     }
 
     func setBackgroundImage(_ id: UUID, file: String?) {
         guard let i = idx(id) else { return }
         data.chats[i].backgroundFile = file
+        if file != nil { appendSystem(id, "Bạn đã thay đổi hình nền của đoạn chat.") }
     }
 
     func setQuickEmoji(_ id: UUID, _ emoji: String) {
         guard let i = idx(id) else { return }
         data.chats[i].quickEmoji = emoji
+        appendSystem(id, "Bạn đã đặt icon thả nhanh là \(emoji).")
     }
 
     // MARK: Tin nhắn
@@ -489,8 +512,36 @@ final class Store: ObservableObject {
     }
 
     func deleteMessage(_ chatID: UUID, _ messageID: UUID) {
+        guard let i = idx(chatID),
+              let j = data.chats[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        var m = data.chats[i].messages[j]
+        if m.removed == true || m.system == true {
+            data.chats[i].messages.remove(at: j)
+            return
+        }
+        m.removed = true
+        m.text = ""
+        m.imageFile = nil
+        m.isLike = false
+        data.chats[i].messages[j] = m
+    }
+
+    func appendSystem(_ chatID: UUID, _ text: String) {
         guard let i = idx(chatID) else { return }
-        data.chats[i].messages.removeAll { $0.id == messageID }
+        data.chats[i].messages.append(Message(senderID: nil, text: text, date: Date(), system: true))
+    }
+
+    func markSeen(_ chatID: UUID) {
+        guard let i = idx(chatID) else { return }
+        var changed = false
+        for j in data.chats[i].messages.indices {
+            let m = data.chats[i].messages[j]
+            if m.senderID == nil && m.system != true && m.seen != true {
+                data.chats[i].messages[j].seen = true
+                changed = true
+            }
+        }
+        if changed { objectWillChange.send() }
     }
 
     func sendMessage(_ chatID: UUID, text: String) {
@@ -530,23 +581,28 @@ final class Store: ObservableObject {
         guard let rule = candidates.first(where: { $0.chatID != nil }) ?? candidates.first else { return }
         guard let replier = rule.senderID ?? participants(c).first else { return }
         let lines = rule.replies.map { $0.trimmed }.filter { !$0.isEmpty }
-        if lines.isEmpty { return }
+        let image = rule.imageFile
+        if lines.isEmpty && image == nil { return }
         Task { @MainActor in
             for line in lines {
-                await self.simulateReply(chatID: chatID, senderID: replier, text: line)
+                await self.simulateReply(chatID: chatID, senderID: replier, text: line, imageFile: nil)
+            }
+            if let img = image {
+                await self.simulateReply(chatID: chatID, senderID: replier, text: "", imageFile: img)
             }
         }
     }
 
     @MainActor
-    private func simulateReply(chatID: UUID, senderID: UUID, text: String) async {
+    private func simulateReply(chatID: UUID, senderID: UUID, text: String, imageFile: String?) async {
         let readDelay = Double.random(in: 0.8...1.6)
         try? await Task.sleep(nanoseconds: UInt64(readDelay * 1_000_000_000))
+        markSeen(chatID)
         typing[chatID] = senderID
-        let seconds = Store.typingDuration(for: text)
+        let seconds = imageFile != nil ? 1.5 : Store.typingDuration(for: text)
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         typing[chatID] = nil
-        appendMessage(chatID, Message(senderID: senderID, text: text, date: Date()))
+        appendMessage(chatID, Message(senderID: senderID, text: text, imageFile: imageFile, date: Date()))
     }
 
     // MARK: Quy tắc, lịch
@@ -563,8 +619,20 @@ final class Store: ObservableObject {
         data.rules.remove(atOffsets: offsets)
     }
 
-    func addSchedule(_ s: Schedule) {
-        data.schedules.append(s)
+    static func minuteStart(_ d: Date) -> Date {
+        Date(timeIntervalSince1970: (d.timeIntervalSince1970 / 60).rounded(.down) * 60)
+    }
+
+    func addSchedule(chatID: UUID, senderID: UUID, text: String, imageFile: String?, date: Date) {
+        let base = Store.minuteStart(date)
+        let now = Date()
+        if !text.isEmpty {
+            data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: text, date: base, created: now))
+        }
+        if let f = imageFile {
+            data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: "", date: base,
+                                           created: now.addingTimeInterval(0.001), imageFile: f))
+        }
         syncNotifications()
     }
 
@@ -573,35 +641,82 @@ final class Store: ObservableObject {
         syncNotifications()
     }
 
-    func deliverDueSchedules() {
-        let now = Date()
-        var changed = false
-        for i in data.schedules.indices {
-            let s = data.schedules[i]
-            if !s.delivered && s.date <= now {
-                data.schedules[i].delivered = true
-                appendMessage(s.chatID, Message(senderID: s.senderID, text: s.text, date: s.date))
-                changed = true
+    // Các tin cùng đoạn chat và cùng phút hiện lần lượt theo thứ tự tạo:
+    // tin đầu đúng giờ, các tin sau cách nhau theo thời gian "soạn tin" (có ba chấm đang nhập).
+    func plan() -> [UUID: PlannedItem] {
+        var result: [UUID: PlannedItem] = [:]
+        let groups = Dictionary(grouping: data.schedules) { s in
+            s.chatID.uuidString + "-" + String(Int(s.date.timeIntervalSince1970 / 60))
+        }
+        for (_, group) in groups {
+            let ordered = group.sorted { ($0.created, $0.id.uuidString) < ($1.created, $1.id.uuidString) }
+            var fire = Store.minuteStart(ordered[0].date)
+            for (i, s) in ordered.enumerated() {
+                if i == 0 {
+                    result[s.id] = PlannedItem(fire: fire, typingStart: nil)
+                } else {
+                    let typingLen = s.imageFile != nil ? 1.5 : Store.typingDuration(for: s.text)
+                    let start = fire.addingTimeInterval(0.8)
+                    fire = start.addingTimeInterval(typingLen)
+                    result[s.id] = PlannedItem(fire: fire, typingStart: start)
+                }
             }
         }
+        return result
+    }
+
+    func deliverDueSchedules() {
+        let now = Date()
+        let planned = plan()
+        var changed = false
+        var typingNow: [UUID: UUID] = [:]
+        for i in data.schedules.indices {
+            let s = data.schedules[i]
+            if s.delivered { continue }
+            guard let item = planned[s.id] else { continue }
+            if item.fire <= now {
+                data.schedules[i].delivered = true
+                if !s.text.isEmpty {
+                    appendMessage(s.chatID, Message(senderID: s.senderID, text: s.text, date: item.fire))
+                }
+                if let f = s.imageFile {
+                    appendMessage(s.chatID, Message(senderID: s.senderID, text: "", imageFile: f,
+                                                    date: item.fire.addingTimeInterval(0.5)))
+                }
+                changed = true
+            } else if let ts = item.typingStart, ts <= now {
+                typingNow[s.chatID] = s.senderID
+            }
+        }
+        for (chatID, sender) in typingNow where typing[chatID] != sender {
+            typing[chatID] = sender
+        }
+        for chatID in schedTypingChats where typingNow[chatID] == nil {
+            typing[chatID] = nil
+        }
+        schedTypingChats = Set(typingNow.keys)
         if changed { refreshBadge() }
     }
 
     func syncNotifications() {
         let now = Date()
-        let pending = data.schedules
-            .filter { !$0.delivered && $0.date > now }
-            .sorted { ($0.date, $0.created) < ($1.date, $1.created) }
+        let planned = plan()
+        var pending: [(Schedule, Date)] = []
+        for s in data.schedules where !s.delivered {
+            if let p = planned[s.id], p.fire > now { pending.append((s, p.fire)) }
+        }
+        pending.sort { $0.1 < $1.1 }
         var items: [PendingNotification] = []
-        for s in pending {
+        for (s, fire) in pending {
             guard let c = chat(s.chatID), !c.muted else { continue }
             let sub = c.kind == .group ? "Đến " + title(c) : ""
+            let body = s.text.isEmpty ? "Đã gửi một ảnh." : s.text
             items.append(PendingNotification(
                 id: s.id.uuidString,
                 title: displayName(c, s.senderID),
                 subtitle: sub,
-                body: s.text,
-                fire: s.date,
+                body: body,
+                fire: fire,
                 chatID: c.id.uuidString))
         }
         let unread = totalUnread
