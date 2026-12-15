@@ -138,3 +138,75 @@ func openFacebookURL(_ raw: String, open: (URL) -> Void) -> Bool {
     open(url)
     return true
 }
+
+// Chọn ảnh gửi kèm (cho quy tắc trả lời và đặt lịch)
+struct ImageAttachPicker: View {
+    @Binding var file: String?
+    @State private var item: PhotosPickerItem?
+
+    init(file: Binding<String?>) {
+        self._file = file
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let img = ImageStore.load(file) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            PhotosPicker(selection: $item, matching: .images) {
+                Label(file == nil ? "Chọn ảnh gửi kèm" : "Đổi ảnh", systemImage: "photo")
+            }
+            if file != nil {
+                Spacer()
+                Button("Xóa", role: .destructive) { file = nil }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .onChange(of: item) { newItem in
+            guard let newItem = newItem else { return }
+            Task { @MainActor in
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let saved = ImageStore.save(data, maxSide: 1280) {
+                    file = saved
+                }
+                item = nil
+            }
+        }
+    }
+}
+
+// Bong bóng tin nhắn: góc ngoài bo lớn, góc nối giữa các tin liên tiếp bo nhỏ
+struct BubbleShape: Shape {
+    var tl: CGFloat
+    var tr: CGFloat
+    var bl: CGFloat
+    var br: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let maxR = min(rect.width, rect.height) / 2
+        let a = min(tl, maxR)
+        let b = min(tr, maxR)
+        let c = min(br, maxR)
+        let d = min(bl, maxR)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + a, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - b, y: rect.minY))
+        p.addArc(center: CGPoint(x: rect.maxX - b, y: rect.minY + b), radius: b,
+                 startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - c))
+        p.addArc(center: CGPoint(x: rect.maxX - c, y: rect.maxY - c), radius: c,
+                 startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX + d, y: rect.maxY))
+        p.addArc(center: CGPoint(x: rect.minX + d, y: rect.maxY - d), radius: d,
+                 startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + a))
+        p.addArc(center: CGPoint(x: rect.minX + a, y: rect.minY + a), radius: a,
+                 startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
