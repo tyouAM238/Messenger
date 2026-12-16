@@ -83,10 +83,30 @@ enum Fmt {
         return "\(c.day ?? 1) thg \(c.month ?? 1)"
     }
 
+    static func weekdayUpper(_ d: Date) -> String {
+        let w = Calendar.current.component(.weekday, from: d)
+        return w == 1 ? "CN" : "THỨ \(w)"
+    }
+
+    // Mốc giờ giữa đoạn chat: hôm nay "20:00", trong tuần "20:00, THỨ 2",
+    // xa hơn "20:00 14 THG 12", khác năm "20:00 14 THG 12, 2026"
     static func separator(_ d: Date) -> String {
-        if Calendar.current.isDateInToday(d) { return hm(d) }
-        let c = Calendar.current.dateComponents([.day, .month], from: d)
-        return "\(hm(d)), \(c.day ?? 1) thg \(c.month ?? 1)"
+        let cal = Calendar.current
+        let now = Date()
+        if cal.isDateInToday(d) { return hm(d) }
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: now)).day ?? 99
+        if days > 0 && days < 7 { return hm(d) + ", " + weekdayUpper(d) }
+        let c = cal.dateComponents([.day, .month, .year], from: d)
+        var out = "\(hm(d)) \(c.day ?? 1) THG \(c.month ?? 1)"
+        if c.year != cal.component(.year, from: now) { out += ", \(c.year ?? 0)" }
+        return out
+    }
+
+    // "Đã gửi" → "Đã gửi 1 phút trước" … đến 59 phút, sau 1 giờ quay lại "Đã gửi"
+    static func sentStatus(from d: Date, now: Date) -> String {
+        let minutes = Int(now.timeIntervalSince(d) / 60)
+        if minutes >= 1 && minutes < 60 { return "Đã gửi \(minutes) phút trước" }
+        return "Đã gửi"
     }
 }
 
@@ -116,6 +136,10 @@ struct Person: Identifiable, Codable, Equatable {
     var facebookURL: String = ""
     var note: String = ""
     var noteSong: String?
+    var noteArtist: String?
+    var handle: String?
+    var joined: String?
+    var city: String?
 }
 
 struct Chat: Identifiable, Codable, Equatable {
@@ -170,6 +194,7 @@ struct MyProfile: Codable, Equatable {
     var avatarFile: String?
     var note: String = ""
     var noteSong: String?
+    var noteArtist: String?
 }
 
 struct AppData: Codable {
@@ -178,7 +203,10 @@ struct AppData: Codable {
     var chats: [Chat] = []
     var rules: [AutoRule] = []
     var schedules: [Schedule] = []
+    var chatOrder: [UUID]?
 }
+
+let likeToken = "LIKE"
 
 // MARK: - Giao diện chat (màu, nền)
 
@@ -374,7 +402,8 @@ final class Store: ObservableObject {
         if m.imageFile != nil {
             return m.senderID == nil ? "Bạn đã gửi một ảnh." : "Đã gửi một ảnh."
         }
-        let body = m.isLike ? chat.quickEmoji : m.text
+        let likeEmoji = (m.text.isEmpty || m.text == likeToken) ? "👍" : m.text
+        let body = m.isLike ? likeEmoji : m.text
         if m.senderID == nil { return "Bạn: " + body }
         if chat.kind == .group { return displayName(chat, m.senderID) + ": " + body }
         return body
@@ -448,6 +477,49 @@ final class Store: ObservableObject {
         cleanupOrphans()
     }
 
+    func orderedChats(search: String) -> [Chat] {
+        let q = search.trimmed.lowercased()
+        let list = data.chats.filter { q.isEmpty || title($0).lowercased().contains(q) }
+        if let order = data.chatOrder {
+            var pos: [UUID: Int] = [:]
+            for (i, id) in order.enumerated() where pos[id] == nil { pos[id] = i }
+            let fresh = list.filter { pos[$0.id] == nil }.sorted { $0.lastDate > $1.lastDate }
+            let known = list.filter { pos[$0.id] != nil }.sorted { (pos[$0.id] ?? 0) < (pos[$1.id] ?? 0) }
+            return fresh + known
+        }
+        return list.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned && !b.pinned }
+            return a.lastDate > b.lastDate
+        }
+    }
+
+    func moveChats(from: IndexSet, to: Int) {
+        var ids = orderedChats(search: "").map { $0.id }
+        ids.move(fromOffsets: from, toOffset: to)
+        data.chatOrder = ids
+    }
+
+    func resetChatOrder() {
+        data.chatOrder = nil
+    }
+
+    func hasNote(_ p: Person) -> Bool {
+        !p.note.trimmed.isEmpty || !(p.noteSong ?? "").trimmed.isEmpty
+    }
+
+    func notePeople() -> [Person] {
+        data.people.filter { hasNote($0) }
+    }
+
+    func moveNotes(from: IndexSet, to: Int) {
+        var shown = notePeople()
+        shown.move(fromOffsets: from, toOffset: to)
+        var it = shown.makeIterator()
+        for i in data.people.indices where hasNote(data.people[i]) {
+            if let p = it.next() { data.people[i] = p }
+        }
+    }
+
     func togglePin(_ id: UUID) {
         guard let i = idx(id) else { return }
         data.chats[i].pinned.toggle()
@@ -495,19 +567,25 @@ final class Store: ObservableObject {
     func setQuickEmoji(_ id: UUID, _ emoji: String) {
         guard let i = idx(id) else { return }
         data.chats[i].quickEmoji = emoji
-        appendSystem(id, "Bạn đã đặt icon thả nhanh là \(emoji).")
+        appendSystem(id, "Bạn đã cập nhật cảm xúc nhanh.")
     }
 
     // MARK: Tin nhắn
 
     func appendMessage(_ chatID: UUID, _ m: Message) {
         guard let i = idx(chatID) else { return }
-        var pos = data.chats[i].messages.count
-        while pos > 0 && data.chats[i].messages[pos - 1].date > m.date { pos -= 1 }
-        data.chats[i].messages.insert(m, at: pos)
-        if m.senderID != nil && openChatID != chatID {
-            data.chats[i].unread += 1
-            refreshBadge()
+        withAnimation(.easeOut(duration: 0.25)) {
+            var pos = data.chats[i].messages.count
+            while pos > 0 && data.chats[i].messages[pos - 1].date > m.date { pos -= 1 }
+            data.chats[i].messages.insert(m, at: pos)
+        }
+        if m.senderID != nil {
+            // Người kia đã nhắn lại → chắc chắn đã xem các tin của tôi
+            markSeen(chatID)
+            if openChatID != chatID {
+                data.chats[i].unread += 1
+                refreshBadge()
+            }
         }
     }
 
@@ -554,7 +632,8 @@ final class Store: ObservableObject {
     }
 
     func sendLike(_ chatID: UUID) {
-        appendMessage(chatID, Message(senderID: nil, text: "", date: Date(), isLike: true))
+        let q = chat(chatID)?.quickEmoji ?? likeToken
+        appendMessage(chatID, Message(senderID: nil, text: q, date: Date(), isLike: true))
     }
 
     // MARK: Tự trả lời
@@ -598,10 +677,10 @@ final class Store: ObservableObject {
         let readDelay = Double.random(in: 0.8...1.6)
         try? await Task.sleep(nanoseconds: UInt64(readDelay * 1_000_000_000))
         markSeen(chatID)
-        typing[chatID] = senderID
+        withAnimation(.easeOut(duration: 0.2)) { typing[chatID] = senderID }
         let seconds = imageFile != nil ? 1.5 : Store.typingDuration(for: text)
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-        typing[chatID] = nil
+        withAnimation(.easeOut(duration: 0.2)) { typing[chatID] = nil }
         appendMessage(chatID, Message(senderID: senderID, text: text, imageFile: imageFile, date: Date()))
     }
 
