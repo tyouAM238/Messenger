@@ -10,15 +10,7 @@ struct HomeView: View {
     @State private var showCompose = false
     @State private var showNote = false
     @State private var viewing: IDBox? = nil
-
-    private var sortedChats: [Chat] {
-        let q = search.trimmed.lowercased()
-        let list = store.data.chats.filter { q.isEmpty || store.title($0).lowercased().contains(q) }
-        return list.sorted { a, b in
-            if a.pinned != b.pinned { return a.pinned && !b.pinned }
-            return a.lastDate > b.lastDate
-        }
-    }
+    @State private var showReorder = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -28,7 +20,7 @@ struct HomeView: View {
                     VStack(spacing: 0) {
                         searchBar
                         notesRow
-                        ForEach(sortedChats) { chat in
+                        ForEach(store.orderedChats(search: search)) { chat in
                             Button {
                                 path.append(chat.id)
                             } label: {
@@ -77,6 +69,9 @@ struct HomeView: View {
         .sheet(isPresented: $showCompose) {
             ComposeSheet { id in path.append(id) }
         }
+        .sheet(isPresented: $showReorder) {
+            ReorderSheet()
+        }
         .fullScreenCover(isPresented: $showNote) {
             NoteEditor()
         }
@@ -91,6 +86,14 @@ struct HomeView: View {
                 .font(.system(size: 34, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
             Spacer()
+            Button {
+                showReorder = true
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 18))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 40)
+            }
             Button {
                 showCompose = true
             } label: {
@@ -122,10 +125,12 @@ struct HomeView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 12) {
                 NoteTile(name: "Tạo ghi chú", avatar: store.data.me.avatarFile,
-                         note: store.data.me.note, song: store.data.me.noteSong, isMine: true)
+                         note: store.data.me.note, song: store.data.me.noteSong,
+                         artist: store.data.me.noteArtist, isMine: true)
                     .onTapGesture { showNote = true }
-                ForEach(store.data.people.filter { !$0.note.trimmed.isEmpty || !($0.noteSong ?? "").trimmed.isEmpty }) { p in
-                    NoteTile(name: p.name, avatar: p.avatarFile, note: p.note, song: p.noteSong, isMine: false)
+                ForEach(store.notePeople()) { p in
+                    NoteTile(name: p.name, avatar: p.avatarFile, note: p.note, song: p.noteSong,
+                             artist: p.noteArtist, isMine: false)
                         .onTapGesture { viewing = IDBox(id: p.id) }
                 }
             }
@@ -135,23 +140,55 @@ struct HomeView: View {
     }
 }
 
+struct SongBlock: View {
+    let title: String
+    let artist: String
+    var marquee: Bool
+    var titleSize: CGFloat = 11
+
+    var body: some View {
+        VStack(spacing: 1) {
+            HStack(spacing: 3) {
+                Image(systemName: "waveform").font(.system(size: titleSize - 1))
+                if marquee {
+                    MarqueeText(text: title, fontSize: titleSize)
+                        .frame(width: 58)
+                } else {
+                    Text(title).font(.system(size: titleSize + 2, weight: .semibold))
+                }
+            }
+            if !artist.isEmpty {
+                Text(artist)
+                    .font(.system(size: marquee ? 10 : 14))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundColor(Color.white.opacity(0.8))
+            }
+        }
+        .foregroundColor(.white)
+    }
+}
+
 struct NoteTile: View {
     let name: String
     let avatar: String?
     let note: String
     let song: String?
+    let artist: String?
     let isMine: Bool
 
-    private var songText: String { (song ?? "").trimmed }
+    private var songT: String { (song ?? "").trimmed }
+    private var artistT: String { (artist ?? "").trimmed }
+    private var hasSong: Bool { !songT.isEmpty }
 
     var body: some View {
         VStack(spacing: 6) {
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
-                    Spacer().frame(height: 36)
+                    Spacer().frame(height: 40)
                     ZStack(alignment: .bottomTrailing) {
                         AvatarView(file: avatar, size: 64)
-                        if isMine && note.isEmpty && songText.isEmpty {
+                        if isMine && note.isEmpty && !hasSong {
                             Image(systemName: "plus")
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundColor(.white)
@@ -162,28 +199,34 @@ struct NoteTile: View {
                         }
                     }
                 }
-                VStack(spacing: 3) {
-                    if !note.isEmpty || songText.isEmpty {
+                VStack(spacing: 2) {
+                    if hasSong {
+                        if !note.isEmpty {
+                            // Có cả chữ và bài hát: chữ (cắt bằng ...) + tên bài hát chạy ngang, không có ca sĩ
+                            Text(note)
+                                .font(.system(size: 12))
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+                                .multilineTextAlignment(.center)
+                                .foregroundColor(.white)
+                            SongBlock(title: songT, artist: "", marquee: true)
+                        } else {
+                            SongBlock(title: songT, artist: artistT, marquee: true)
+                        }
+                    } else {
                         Text(note.isEmpty ? "Đang nghĩ về…" : note)
                             .font(.system(size: 12))
                             .foregroundColor(note.isEmpty ? .gray : .white)
                             .lineLimit(3)
+                            .truncationMode(.tail)
                             .multilineTextAlignment(.center)
                     }
-                    if !songText.isEmpty {
-                        HStack(spacing: 3) {
-                            Image(systemName: "music.note").font(.system(size: 10))
-                            Text(songText).lineLimit(1)
-                        }
-                        .font(.system(size: 11))
-                        .foregroundColor(Color(white: 0.8))
-                    }
                 }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color(white: 0.22))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .frame(maxWidth: 88)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(hasSong ? songBubbleColor(songT) : Color(white: 0.22))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .frame(maxWidth: 88)
             }
             Text(name)
                 .font(.system(size: 13))
@@ -301,19 +344,21 @@ struct NoteEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var song = ""
+    @State private var artist = ""
     @State private var showSong = false
     @FocusState private var focused: Bool
 
-    private func circleIcon(_ name: String) -> some View {
+    private func circleIcon(_ name: String, active: Bool) -> some View {
         Image(systemName: name)
             .font(.system(size: 18))
             .foregroundColor(.white)
             .frame(width: 44, height: 44)
-            .background(Color(white: 0.17))
+            .background(active ? messengerBlue : Color(white: 0.17))
             .clipShape(Circle())
     }
 
     var body: some View {
+        let hasSong = !song.trimmed.isEmpty
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
@@ -333,7 +378,9 @@ struct NoteEditor: View {
                     Spacer()
                     Button("Chia sẻ") {
                         store.data.me.note = String(text.trimmed.prefix(60))
-                        store.data.me.noteSong = song.trimmed.isEmpty ? nil : String(song.trimmed.prefix(60))
+                        store.data.me.noteSong = song.trimmed.isEmpty ? nil : String(song.trimmed.prefix(80))
+                        store.data.me.noteArtist = (song.trimmed.isEmpty || artist.trimmed.isEmpty)
+                            ? nil : String(artist.trimmed.prefix(80))
                         dismiss()
                     }
                     .font(.system(size: 17, weight: .semibold))
@@ -344,25 +391,20 @@ struct NoteEditor: View {
 
                 Spacer()
                 VStack(spacing: 16) {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 4) {
                         TextField("Chia sẻ suy nghĩ…", text: $text)
                             .multilineTextAlignment(.center)
                             .foregroundColor(.white)
                             .focused($focused)
-                        if showSong || !song.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "music.note").font(.system(size: 12)).foregroundColor(.gray)
-                                TextField("Bài hát (tên – ca sĩ)", text: $song)
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.white)
-                            }
+                        if hasSong {
+                            SongBlock(title: song.trimmed, artist: artist.trimmed, marquee: false)
                         }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color(white: 0.2))
+                    .background(hasSong ? songBubbleColor(song.trimmed) : Color(white: 0.2))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .frame(maxWidth: 240)
+                    .frame(maxWidth: 260)
 
                     AvatarView(file: store.data.me.avatarFile, size: 130)
 
@@ -370,10 +412,27 @@ struct NoteEditor: View {
                         Button {
                             showSong.toggle()
                         } label: {
-                            circleIcon("music.note")
+                            circleIcon("music.note", active: showSong || hasSong)
                         }
-                        circleIcon("camera.fill")
-                        circleIcon("face.smiling")
+                        circleIcon("camera.fill", active: false)
+                        circleIcon("face.smiling", active: false)
+                    }
+
+                    if showSong || hasSong {
+                        VStack(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "music.note").foregroundColor(.gray)
+                                TextField("Tên bài hát", text: $song).foregroundColor(.white)
+                            }
+                            HStack(spacing: 8) {
+                                Image(systemName: "person.fill").foregroundColor(.gray)
+                                TextField("Ca sĩ / người sáng tác", text: $artist).foregroundColor(.white)
+                            }
+                        }
+                        .padding(12)
+                        .background(Color(white: 0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 24)
                     }
                 }
                 Spacer()
@@ -382,6 +441,7 @@ struct NoteEditor: View {
                     Button("Xóa ghi chú hiện tại", role: .destructive) {
                         store.data.me.note = ""
                         store.data.me.noteSong = nil
+                        store.data.me.noteArtist = nil
                         dismiss()
                     }
                     .padding(.bottom, 8)
@@ -397,13 +457,14 @@ struct NoteEditor: View {
         .onAppear {
             text = store.data.me.note
             song = store.data.me.noteSong ?? ""
+            artist = store.data.me.noteArtist ?? ""
             showSong = !song.isEmpty
             focused = true
         }
     }
 }
 
-// MARK: - Xem ghi chú của người khác
+// MARK: - Xem ghi chú của người khác (hiện đầy đủ, không chạy chữ)
 
 struct NoteViewer: View {
     let personID: UUID
@@ -429,6 +490,7 @@ struct NoteViewer: View {
     var body: some View {
         let p = store.person(personID)
         let song = (p?.noteSong ?? "").trimmed
+        let artist = (p?.noteArtist ?? "").trimmed
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
@@ -460,19 +522,14 @@ struct NoteViewer: View {
                                 .multilineTextAlignment(.center)
                         }
                         if !song.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: "music.note").font(.system(size: 12))
-                                Text(song)
-                            }
-                            .font(.system(size: 14))
-                            .foregroundColor(Color(white: 0.8))
+                            SongBlock(title: song, artist: artist, marquee: false)
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color(white: 0.2))
+                    .background(song.isEmpty ? Color(white: 0.2) : songBubbleColor(song))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .frame(maxWidth: 260)
+                    .frame(maxWidth: 280)
                     AvatarView(file: p?.avatarFile, size: 150)
                 }
                 Spacer()
@@ -509,6 +566,55 @@ struct NoteViewer: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { hideKeyboard() }
+    }
+}
+
+// MARK: - Sắp xếp đoạn chat và ghi chú
+
+struct ReorderSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(header: Text("Ghi chú (kéo để đổi thứ tự hiện)")) {
+                    if store.notePeople().isEmpty {
+                        Text("Chưa có ghi chú nào.").foregroundColor(.gray)
+                    }
+                    ForEach(store.notePeople()) { p in
+                        HStack(spacing: 12) {
+                            AvatarView(file: p.avatarFile, size: 36)
+                            Text(p.name)
+                        }
+                    }
+                    .onMove { from, to in store.moveNotes(from: from, to: to) }
+                }
+                Section(header: Text("Đoạn chat (kéo để đổi thứ tự)"),
+                        footer: Text("Khi đã sắp xếp thủ công, tin mới đến sẽ không tự đẩy đoạn chat lên đầu. Nhấn \"Đặt lại\" để quay về thứ tự theo tin mới nhất.")) {
+                    ForEach(store.orderedChats(search: "")) { c in
+                        HStack(spacing: 12) {
+                            ChatAvatar(chat: c, size: 40)
+                            Text(store.title(c))
+                        }
+                    }
+                    .onMove { from, to in store.moveChats(from: from, to: to) }
+                    Button("Đặt lại (theo tin mới nhất)", role: .destructive) {
+                        store.resetChatOrder()
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Sắp xếp")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { dismiss() }
+                }
             }
         }
     }
@@ -590,12 +696,16 @@ struct PersonEditor: View {
     let personID: UUID
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var name = ""
     @State private var fb = ""
     @State private var note = ""
     @State private var song = ""
+    @State private var artist = ""
+    @State private var handle = ""
+    @State private var joined = ""
+    @State private var city = ""
     @State private var avatarFile: String? = nil
-    @Environment(\.openURL) private var openURL
 
     private var isExisting: Bool { store.person(personID) != nil }
 
@@ -615,7 +725,8 @@ struct PersonEditor: View {
                 Section(header: Text("Ghi chú của người này"),
                         footer: Text("App không tự đồng bộ được ghi chú thật từ Facebook. Bạn nhập tay ở đây; nút bên dưới mở trang cá nhân để xem ghi chú hiện tại rồi chép sang.")) {
                     TextField("Nội dung ghi chú", text: $note)
-                    TextField("Bài hát (tên – ca sĩ), tuỳ chọn", text: $song)
+                    TextField("Tên bài hát (tuỳ chọn)", text: $song)
+                    TextField("Ca sĩ / người sáng tác", text: $artist)
                     if !fb.trimmed.isEmpty {
                         Button {
                             _ = openFacebookURL(fb) { url in openURL(url) }
@@ -623,6 +734,14 @@ struct PersonEditor: View {
                             Label("Mở trang cá nhân để xem ghi chú", systemImage: "arrow.up.right.square")
                         }
                     }
+                }
+                Section(header: Text("Giới thiệu (hiện ở đầu đoạn chat)"),
+                        footer: Text("Để trống tên người dùng thì app lấy từ link Facebook.")) {
+                    TextField("Tên người dùng (VD: tamn.suynobieee.end)", text: $handle)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Tham gia từ (VD: Tháng 1 năm 2023)", text: $joined)
+                    TextField("Sống tại (VD: Thành phố Hồ Chí Minh)", text: $city)
                 }
                 if isExisting {
                     Section {
@@ -645,7 +764,12 @@ struct PersonEditor: View {
                         p.name = name.trimmed
                         p.facebookURL = fb.trimmed
                         p.note = String(note.trimmed.prefix(60))
-                        p.noteSong = song.trimmed.isEmpty ? nil : String(song.trimmed.prefix(60))
+                        p.noteSong = song.trimmed.isEmpty ? nil : String(song.trimmed.prefix(80))
+                        p.noteArtist = (song.trimmed.isEmpty || artist.trimmed.isEmpty)
+                            ? nil : String(artist.trimmed.prefix(80))
+                        p.handle = handle.trimmed.isEmpty ? nil : handle.trimmed
+                        p.joined = joined.trimmed.isEmpty ? nil : joined.trimmed
+                        p.city = city.trimmed.isEmpty ? nil : city.trimmed
                         p.avatarFile = avatarFile
                         store.savePerson(p)
                         dismiss()
@@ -659,6 +783,10 @@ struct PersonEditor: View {
                     fb = p.facebookURL
                     note = p.note
                     song = p.noteSong ?? ""
+                    artist = p.noteArtist ?? ""
+                    handle = p.handle ?? ""
+                    joined = p.joined ?? ""
+                    city = p.city ?? ""
                     avatarFile = p.avatarFile
                 }
             }
