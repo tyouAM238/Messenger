@@ -126,11 +126,11 @@ struct HomeView: View {
             HStack(alignment: .top, spacing: 12) {
                 NoteTile(name: "Tạo ghi chú", avatar: store.data.me.avatarFile,
                          note: store.data.me.note, song: store.data.me.noteSong,
-                         artist: store.data.me.noteArtist, isMine: true)
+                         artist: store.data.me.noteArtist, colorIndex: store.data.me.noteColor, isMine: true)
                     .onTapGesture { showNote = true }
                 ForEach(store.notePeople()) { p in
                     NoteTile(name: p.name, avatar: p.avatarFile, note: p.note, song: p.noteSong,
-                             artist: p.noteArtist, isMine: false)
+                             artist: p.noteArtist, colorIndex: p.noteColor, isMine: false)
                         .onTapGesture { viewing = IDBox(id: p.id) }
                 }
             }
@@ -175,6 +175,7 @@ struct NoteTile: View {
     let note: String
     let song: String?
     let artist: String?
+    var colorIndex: Int? = nil
     let isMine: Bool
 
     private var songT: String { (song ?? "").trimmed }
@@ -224,7 +225,7 @@ struct NoteTile: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(hasSong ? songBubbleColor(songT) : Color(white: 0.22))
+                .background(hasSong ? noteBubbleColor(colorIndex, title: songT) : Color(white: 0.22))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: 88)
             }
@@ -402,7 +403,7 @@ struct NoteEditor: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(hasSong ? songBubbleColor(song.trimmed) : Color(white: 0.2))
+                    .background(hasSong ? noteBubbleColor(store.data.me.noteColor, title: song.trimmed) : Color(white: 0.2))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .frame(maxWidth: 260)
 
@@ -527,7 +528,7 @@ struct NoteViewer: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(song.isEmpty ? Color(white: 0.2) : songBubbleColor(song))
+                    .background(song.isEmpty ? Color(white: 0.2) : noteBubbleColor(p?.noteColor, title: song))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .frame(maxWidth: 280)
                     AvatarView(file: p?.avatarFile, size: 150)
