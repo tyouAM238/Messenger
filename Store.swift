@@ -137,6 +137,7 @@ struct Person: Identifiable, Codable, Equatable {
     var note: String = ""
     var noteSong: String?
     var noteArtist: String?
+    var noteColor: Int?
     var handle: String?
     var joined: String?
     var city: String?
@@ -195,6 +196,7 @@ struct MyProfile: Codable, Equatable {
     var note: String = ""
     var noteSong: String?
     var noteArtist: String?
+    var noteColor: Int?
 }
 
 struct AppData: Codable {
@@ -328,7 +330,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 // MARK: - Store
 
 final class Store: ObservableObject {
-    @Published var data = AppData() { didSet { save() } }
+    @Published var data = AppData() { didSet { normalizeNoteColors(); save() } }
     @Published var typing: [UUID: UUID] = [:]     // chatID → người đang nhập
     @Published var openChatID: UUID? = nil
     @Published var openRequest: UUID? = nil
@@ -343,7 +345,47 @@ final class Store: ObservableObject {
            let decoded = try? JSONDecoder().decode(AppData.self, from: d) {
             data = decoded
         }
+        normalizeNoteColors()
         NotificationDelegate.shared.store = self
+    }
+
+    // Gán màu khung ghi chú bài hát: mỗi ghi chú một màu riêng, chỉ lặp khi đã dùng hết 24 màu.
+    // Màu được lưu lại nên không đổi mỗi lần mở app.
+    private func normalizeNoteColors() {
+        let n = songBubbleColors.count
+        func hasSong(_ s: String?) -> Bool { !(s ?? "").trimmed.isEmpty }
+        var d = data
+        var changed = false
+        var counts = [Int](repeating: 0, count: n)
+
+        if !hasSong(d.me.noteSong) {
+            if d.me.noteColor != nil { d.me.noteColor = nil; changed = true }
+        } else if let c = d.me.noteColor, c >= 0, c < n {
+            counts[c] += 1
+        }
+        for i in d.people.indices {
+            if !hasSong(d.people[i].noteSong) {
+                if d.people[i].noteColor != nil { d.people[i].noteColor = nil; changed = true }
+            } else if let c = d.people[i].noteColor, c >= 0, c < n {
+                counts[c] += 1
+            }
+        }
+
+        func pick() -> Int {
+            let low = counts.min() ?? 0
+            let c = counts.indices.filter { counts[$0] == low }.randomElement() ?? 0
+            counts[c] += 1
+            return c
+        }
+        func valid(_ c: Int?) -> Bool { c != nil && c! >= 0 && c! < n }
+
+        if hasSong(d.me.noteSong), !valid(d.me.noteColor) {
+            d.me.noteColor = pick(); changed = true
+        }
+        for i in d.people.indices where hasSong(d.people[i].noteSong) && !valid(d.people[i].noteColor) {
+            d.people[i].noteColor = pick(); changed = true
+        }
+        if changed { data = d }
     }
 
     private func save() {
