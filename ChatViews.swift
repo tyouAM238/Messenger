@@ -132,7 +132,8 @@ struct ChatView: View {
         let lastMineID: UUID? = lastMine.map { chat.messages[$0].id }
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 2) {
+                VStack(spacing: 2) {
+                    ChatIntroView(chat: chat)
                     ForEach(Array(chat.messages.enumerated()), id: \.element.id) { index, m in
                         messageRow(chat, index: index, m: m, lastMine: lastMine)
                     }
@@ -149,10 +150,12 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
-                .animation(.spring(response: 0.35, dampingFraction: 0.86), value: chat.messages.count)
-                .animation(.easeOut(duration: 0.25), value: store.typing[chatID])
             }
             .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded {
+                hideKeyboard()
+                showEmoji = false
+            })
             .onAppear { scrollToBottom(proxy, animated: false) }
             .onChange(of: chat.messages.count) { _ in scrollToBottom(proxy, animated: true) }
             .onChange(of: store.typing[chatID]) { _ in scrollToBottom(proxy, animated: true) }
@@ -165,10 +168,11 @@ struct ChatView: View {
         }
     }
 
+    // Cuộn sau khi bố cục tin mới đã đo xong → không bị lệch một tin
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.03 : 0.0)) {
             if animated {
-                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
             } else {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
@@ -223,7 +227,11 @@ struct ChatView: View {
                     if m.seen == true {
                         AvatarView(file: store.person(store.participants(chat).first)?.avatarFile, size: 14)
                     } else {
-                        Text("Đã gửi").font(.system(size: 11)).foregroundColor(.gray)
+                        TimelineView(.periodic(from: Date(), by: 5)) { ctx in
+                            Text(Fmt.sentStatus(from: m.date, now: ctx.date))
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
                     }
                 }
                 .padding(.trailing, 4)
@@ -251,7 +259,7 @@ struct ChatView: View {
                     .padding(.vertical, 9)
                     .overlay(shape.stroke(Color(white: 0.4), lineWidth: 1))
             } else if m.isLike {
-                Text(chat.quickEmoji).font(.system(size: 56))
+                QuickEmojiView(token: m.text, color: themeColor(chat), size: 56)
             } else if let file = m.imageFile, let img = ImageStore.load(file) {
                 Image(uiImage: img)
                     .resizable()
@@ -268,7 +276,7 @@ struct ChatView: View {
             }
         }
         .contextMenu {
-            if !m.text.isEmpty {
+            if !m.text.isEmpty && !m.isLike {
                 Button {
                     UIPasteboard.general.string = m.text
                 } label: {
@@ -323,7 +331,7 @@ struct ChatView: View {
                 Button {
                     store.sendLike(chatID)
                 } label: {
-                    Text(chat.quickEmoji).font(.system(size: 28))
+                    QuickEmojiView(token: chat.quickEmoji, color: color, size: 28)
                 }
             } else {
                 Button {
@@ -355,7 +363,7 @@ struct ChatView: View {
     private var emojiPanel: some View {
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 10) {
-                ForEach(emojiPanelList, id: \.self) { e in
+                ForEach(EmojiCatalog.all[0], id: \.self) { e in
                     Button {
                         text += e
                     } label: {
@@ -650,22 +658,18 @@ struct CustomizeSheet: View {
                             }
                         }
                     }
-                    Section("Icon thả nhanh") {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 12) {
-                            ForEach(quickEmojiChoices, id: \.self) { e in
-                                Button {
-                                    store.setQuickEmoji(chatID, e)
-                                } label: {
-                                    Text(e)
-                                        .font(.system(size: 28))
-                                        .frame(width: 46, height: 46)
-                                        .background(chat.quickEmoji == e ? Color(white: 0.3) : Color.clear)
-                                        .clipShape(Circle())
-                                }
-                                .buttonStyle(.plain)
+                    Section {
+                        NavigationLink {
+                            QuickEmojiPicker(chatID: chatID)
+                        } label: {
+                            HStack {
+                                Text("Cảm xúc nhanh")
+                                Spacer()
+                                QuickEmojiView(token: chat.quickEmoji,
+                                               color: Color(hex: chatThemeColors[min(max(chat.themeIndex, 0), chatThemeColors.count - 1)]),
+                                               size: 24)
                             }
                         }
-                        .padding(.vertical, 6)
                     }
                 }
             }
@@ -764,5 +768,155 @@ struct MediaSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Màn hình giới thiệu đầu đoạn chat
+
+struct ChatIntroView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.openURL) private var openURL
+    let chat: Chat
+
+    static func derivedHandle(_ url: String) -> String? {
+        let s = url.trimmed
+        if s.isEmpty { return nil }
+        let full = s.lowercased().hasPrefix("http") ? s : "https://" + s
+        guard let u = URL(string: full) else { return nil }
+        let comps = u.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        if let last = comps.last, !last.lowercased().hasPrefix("profile.php") { return last }
+        return nil
+    }
+
+    private func circle(_ icon: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 22))
+                    .foregroundColor(.white)
+                    .frame(width: 58, height: 58)
+                    .background(Color(white: 0.17))
+                    .clipShape(Circle())
+                Text(title).font(.system(size: 14)).foregroundColor(.white)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ChatAvatar(chat: chat, size: 150)
+            Text(store.title(chat))
+                .font(.system(size: 30, weight: .bold))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+            if chat.kind == .person, let p = store.person(chat.personID) {
+                let handle = (p.handle ?? "").trimmed.isEmpty ? ChatIntroView.derivedHandle(p.facebookURL) : p.handle?.trimmed
+                let joined = (p.joined ?? "").trimmed
+                let handleText: String? = handle.map { "@" + $0 }
+                let joinedText: String? = joined.isEmpty ? nil : "Tham gia từ " + joined
+                let parts: [String?] = [handleText, joinedText]
+                let first: String = parts.compactMap { $0 }.joined(separator: " · ")
+                if !first.isEmpty {
+                    Text(first)
+                        .font(.system(size: 16))
+                        .foregroundColor(Color(white: 0.85))
+                        .multilineTextAlignment(.center)
+                }
+                Text("Các bạn là bạn bè trên Facebook")
+                    .font(.system(size: 16))
+                    .foregroundColor(.gray)
+                if !(p.city ?? "").trimmed.isEmpty {
+                    Text("Sống tại " + (p.city ?? "").trimmed)
+                        .font(.system(size: 16))
+                        .foregroundColor(.gray)
+                }
+                HStack(alignment: .top, spacing: 26) {
+                    circle("person.fill", "Trang cá nhân") {
+                        _ = openFacebookURL(p.facebookURL) { url in openURL(url) }
+                    }
+                    circle("checkmark.shield.fill", "Bí quyết giữ\nan toàn") { }
+                    circle("minus.circle.fill", "Chặn") { }
+                }
+                .padding(.top, 14)
+            } else {
+                Text("Bạn đã tạo nhóm này")
+                    .font(.system(size: 16))
+                    .foregroundColor(.gray)
+            }
+            (Text(Image(systemName: "lock.fill")) + Text(" Tin nhắn và cuộc gọi được bảo mật bằng tính năng mã hóa đầu cuối. Chỉ những người tham gia đoạn chat này mới có thể đọc, nghe hoặc chia sẻ. ")
+                + Text("Tìm hiểu thêm").foregroundColor(messengerBlue))
+                .font(.system(size: 14))
+                .foregroundColor(.gray)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 20)
+    }
+}
+
+// MARK: - Chọn cảm xúc nhanh
+
+struct QuickEmojiPicker: View {
+    let chatID: UUID
+    @EnvironmentObject var store: Store
+    @State private var category = 0
+
+    init(chatID: UUID) {
+        self.chatID = chatID
+    }
+
+    var body: some View {
+        let chat = store.chat(chatID)
+        let color = Color(hex: chatThemeColors[min(max(chat?.themeIndex ?? 0, 0), chatThemeColors.count - 1)])
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 12) {
+                    if category == 0 {
+                        Button {
+                            store.setQuickEmoji(chatID, likeToken)
+                        } label: {
+                            QuickEmojiView(token: likeToken, color: color, size: 34)
+                                .frame(width: 52, height: 52)
+                                .background((chat?.quickEmoji ?? "") == likeToken ? Color(white: 0.3) : Color.clear)
+                                .clipShape(Circle())
+                        }
+                    }
+                    ForEach(EmojiCatalog.all[category], id: \.self) { e in
+                        Button {
+                            store.setQuickEmoji(chatID, e)
+                        } label: {
+                            Text(e)
+                                .font(.system(size: 34))
+                                .frame(width: 52, height: 52)
+                                .background((chat?.quickEmoji ?? "") == e ? Color(white: 0.3) : Color.clear)
+                                .clipShape(Circle())
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            HStack {
+                ForEach(0..<EmojiCatalog.icons.count, id: \.self) { i in
+                    Button {
+                        category = i
+                    } label: {
+                        Image(systemName: EmojiCatalog.icons[i])
+                            .font(.system(size: 20))
+                            .foregroundColor(category == i ? .white : .gray)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(category == i ? Color(white: 0.25) : Color.clear)
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .background(Color(white: 0.12))
+        .navigationTitle("Cảm xúc nhanh")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
