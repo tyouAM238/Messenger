@@ -604,6 +604,43 @@ final class Store: ObservableObject {
         data.chats[i].messages[j] = m
     }
 
+    // Đổi mốc giờ của một "khung giờ chat": dời cả cụm tin liền nhau (cách nhau ≤ 1 giờ)
+    func shiftTimeGroup(chatID: UUID, startMessageID: UUID, newDate: Date) {
+        guard let i = idx(chatID),
+              let s = data.chats[i].messages.firstIndex(where: { $0.id == startMessageID }) else { return }
+        var msgs = data.chats[i].messages
+        let delta = newDate.timeIntervalSince(msgs[s].date)
+        var e = s
+        while e + 1 < msgs.count && msgs[e + 1].date.timeIntervalSince(msgs[e].date) <= 3600 { e += 1 }
+        for k in s...e {
+            msgs[k].date = msgs[k].date.addingTimeInterval(delta)
+        }
+        let sorted = msgs.enumerated()
+            .sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
+            .map { $0.element }
+        data.chats[i].messages = sorted
+    }
+
+    // hard = false: thu hồi (hiện "Bạn đã xóa một tin nhắn"); hard = true: xóa hẳn
+    func removeMessages(_ chatID: UUID, ids: Set<UUID>, hard: Bool) {
+        guard let i = idx(chatID) else { return }
+        withAnimation(.easeOut(duration: 0.25)) {
+            if hard {
+                data.chats[i].messages.removeAll { ids.contains($0.id) }
+            } else {
+                for j in data.chats[i].messages.indices where ids.contains(data.chats[i].messages[j].id) {
+                    var m = data.chats[i].messages[j]
+                    if m.system == true { continue }
+                    m.removed = true
+                    m.text = ""
+                    m.imageFile = nil
+                    m.isLike = false
+                    data.chats[i].messages[j] = m
+                }
+            }
+        }
+    }
+
     func appendSystem(_ chatID: UUID, _ text: String) {
         guard let i = idx(chatID) else { return }
         data.chats[i].messages.append(Message(senderID: nil, text: text, date: Date(), system: true))
