@@ -17,6 +17,10 @@ struct ChatView: View {
     @State private var showEmoji = false
     @State private var photoItem: PhotosPickerItem?
     @State private var statusShownFor: UUID? = nil
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
+    @State private var showDeleteDialog = false
+    @State private var editingTime: IDBox? = nil
 
     init(chatID: UUID) {
         self.chatID = chatID
@@ -57,13 +61,35 @@ struct ChatView: View {
         VStack(spacing: 0) {
             header(chat)
             messagesView(chat)
-            composer(chat)
-            if showEmoji { emojiPanel }
+            if selecting {
+                selectionBar(chat)
+            } else {
+                composer(chat)
+                if showEmoji { emojiPanel }
+            }
         }
         .background(backgroundView(chat).ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .sheet(item: $editingTime) { box in
+            TimeEditSheet(chatID: chatID, messageID: box.id)
+        }
+        .confirmationDialog("Xóa \(selected.count) tin nhắn?",
+                            isPresented: $showDeleteDialog,
+                            titleVisibility: .visible) {
+            Button("Thu hồi", role: .destructive) {
+                store.removeMessages(chatID, ids: selected, hard: false)
+                endSelection()
+            }
+            Button("Xóa hẳn", role: .destructive) {
+                store.removeMessages(chatID, ids: selected, hard: true)
+                endSelection()
+            }
+            Button("Hủy", role: .cancel) { }
+        } message: {
+            Text("Thu hồi: hiện dòng \"Bạn đã xóa một tin nhắn\". Xóa hẳn: tin biến mất hoàn toàn.")
+        }
         .navigationDestination(isPresented: $showSettings) {
             ChatSettingsView(chatID: chatID)
         }
@@ -161,9 +187,23 @@ struct ChatView: View {
             .onChange(of: store.typing[chatID]) { _ in scrollToBottom(proxy, animated: true) }
         }
         .task(id: lastMineID) {
-            statusShownFor = nil
-            guard let id = lastMineID else { return }
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            let previousShown = statusShownFor
+            guard let id = lastMineID else {
+                statusShownFor = nil
+                return
+            }
+            if previousShown != nil && previousShown != id {
+                // Tin mới hiện ra bên dưới nhãn "Đã gửi" cũ (bị tách ra),
+                // rồi nhãn cũ mờ đi, thu gọn và tin mới trượt lên nối liền tin trước.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if Task.isCancelled { return }
+                withAnimation(.easeInOut(duration: 0.22)) { statusShownFor = nil }
+                try? await Task.sleep(nanoseconds: 260_000_000)
+            } else {
+                statusShownFor = nil
+                try? await Task.sleep(nanoseconds: 450_000_000)
+            }
+            if Task.isCancelled { return }
             withAnimation(.easeIn(duration: 0.2)) { statusShownFor = id }
         }
     }
@@ -185,16 +225,27 @@ struct ChatView: View {
         let next: Message? = index + 1 < chat.messages.count ? chat.messages[index + 1] : nil
         let mine = m.senderID == nil
         let showTime = prev == nil || m.date.timeIntervalSince(prev!.date) > 3600
-        let firstOfRun = prev == nil || showTime || prev!.senderID != m.senderID || prev!.system == true
+        let prevHasStatus = prev != nil && statusShownFor == prev!.id
+        let hasStatus = statusShownFor == m.id
+        // Khi nhãn "Đã gửi" đang nằm giữa hai tin thì hai tin chưa nối liền nhau
+        let firstOfRun = prev == nil || showTime || prev!.senderID != m.senderID
+            || prev!.system == true || prevHasStatus
         let lastOfRun = next == nil || next!.senderID != m.senderID
+            || next!.date.timeIntervalSince(m.date) > 3600 || next!.system == true || hasStatus
+        let avatarOnLast = next == nil || next!.senderID != m.senderID
             || next!.date.timeIntervalSince(m.date) > 3600 || next!.system == true
-        let isLastMine = mine && lastMine == index
 
         if showTime {
-            Text(Fmt.separator(m.date))
-                .font(.caption2)
-                .foregroundColor(.gray)
-                .padding(.vertical, 10)
+            Button {
+                editingTime = IDBox(id: m.id)
+            } label: {
+                Text(Fmt.separator(m.date))
+                    .font(.caption2)
+                    .foregroundColor(.gray)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+            }
+            .buttonStyle(.plain)
         }
         if m.system == true {
             Text(m.text)
@@ -206,10 +257,16 @@ struct ChatView: View {
                 .padding(.horizontal, 20)
         } else {
             HStack(alignment: .bottom, spacing: 6) {
+                if selecting {
+                    Image(systemName: selected.contains(m.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundColor(selected.contains(m.id) ? messengerBlue : Color(white: 0.5))
+                        .frame(width: 28)
+                }
                 if mine {
                     Spacer(minLength: 60)
                 } else {
-                    if lastOfRun {
+                    if avatarOnLast {
                         AvatarView(file: store.person(m.senderID)?.avatarFile, size: 28)
                     } else {
                         Color.clear.frame(width: 28, height: 28)
@@ -219,9 +276,13 @@ struct ChatView: View {
                 if !mine { Spacer(minLength: 60) }
             }
             .padding(.top, (firstOfRun && prev != nil) ? 6 : 0)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting { toggleSelect(m.id) }
+            }
             .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
                                     removal: .opacity))
-            if isLastMine && statusShownFor == m.id {
+            if statusShownFor == m.id {
                 HStack {
                     Spacer()
                     if m.seen == true {
@@ -236,9 +297,39 @@ struct ChatView: View {
                 }
                 .padding(.trailing, 4)
                 .padding(.top, 2)
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .top)))
             }
         }
+    }
+
+    private func toggleSelect(_ id: UUID) {
+        if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+    }
+
+    private func endSelection() {
+        selecting = false
+        selected = []
+    }
+
+    private func selectionBar(_ chat: Chat) -> some View {
+        HStack {
+            Button("Hủy") { endSelection() }
+                .foregroundColor(.white)
+            Spacer()
+            Text("Đã chọn \(selected.count)")
+                .foregroundColor(.white)
+            Spacer()
+            Button {
+                showDeleteDialog = true
+            } label: {
+                Text("Xóa").bold()
+            }
+            .foregroundColor(selected.isEmpty ? Color.gray : Color.red)
+            .disabled(selected.isEmpty)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(Color.black.opacity(0.6))
     }
 
     @ViewBuilder
@@ -283,10 +374,12 @@ struct ChatView: View {
                     Label("Sao chép", systemImage: "doc.on.doc")
                 }
             }
-            Button(role: .destructive) {
-                store.deleteMessage(chat.id, m.id)
+            Button {
+                hideKeyboard()
+                selected = [m.id]
+                selecting = true
             } label: {
-                Label(m.removed == true ? "Xóa hẳn" : "Gỡ tin nhắn", systemImage: "trash")
+                Label("Chọn", systemImage: "checkmark.circle")
             }
         }
     }
@@ -918,5 +1011,59 @@ struct QuickEmojiPicker: View {
         .background(Color(white: 0.12))
         .navigationTitle("Cảm xúc nhanh")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Sửa mốc giờ của khung giờ chat
+
+struct TimeEditSheet: View {
+    let chatID: UUID
+    let messageID: UUID
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var date = Date()
+
+    init(chatID: UUID, messageID: UUID) {
+        self.chatID = chatID
+        self.messageID = messageID
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                Text("Chọn thời gian mới cho khung giờ này. Các tin nhắn liền sau mốc giờ này sẽ dời theo.")
+                    .font(.footnote)
+                    .foregroundColor(.gray)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                DatePicker("Thời gian", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.wheel)
+                    .labelsHidden()
+                Text(Fmt.separator(date))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                Spacer()
+            }
+            .navigationTitle("Sửa mốc giờ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") {
+                        store.shiftTimeGroup(chatID: chatID, startMessageID: messageID, newDate: date)
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                if let c = store.chat(chatID),
+                   let m = c.messages.first(where: { $0.id == messageID }) {
+                    date = m.date
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
