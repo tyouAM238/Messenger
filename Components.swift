@@ -186,6 +186,16 @@ struct BubbleShape: Shape {
     var bl: CGFloat
     var br: CGFloat
 
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(AnimatablePair(tl, tr), AnimatablePair(bl, br)) }
+        set {
+            tl = newValue.first.first
+            tr = newValue.first.second
+            bl = newValue.second.first
+            br = newValue.second.second
+        }
+    }
+
     func path(in rect: CGRect) -> Path {
         let maxR = min(rect.width, rect.height) / 2
         let a = min(tl, maxR)
