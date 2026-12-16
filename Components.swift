@@ -210,3 +210,125 @@ struct BubbleShape: Shape {
         return p
     }
 }
+
+func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+// Icon cảm xúc nhanh: "LIKE" = ngón tay cái màu theo chủ đề (của Messenger), còn lại là emoji
+struct QuickEmojiView: View {
+    let token: String
+    let color: Color
+    let size: CGFloat
+
+    var body: some View {
+        if token.isEmpty || token == likeToken {
+            Image(systemName: "hand.thumbsup.fill")
+                .font(.system(size: size * 0.9))
+                .foregroundColor(color)
+        } else {
+            Text(token).font(.system(size: size))
+        }
+    }
+}
+
+let songBubbleColors: [UInt32] = [0x7A4B1C, 0xA3222B, 0x1F6F6A, 0x5B3A8C, 0x2C5E9E, 0x8A3F6B]
+
+func songBubbleColor(_ title: String) -> Color {
+    var h = 0
+    for u in title.unicodeScalars { h = (h &* 31 &+ Int(u.value)) % 100_003 }
+    return Color(hex: songBubbleColors[h % songBubbleColors.count])
+}
+
+// Chữ chạy ngang lặp lại khi dài hơn khung (tên bài hát ngoài giao diện chính)
+struct MarqueeText: View {
+    let text: String
+    var fontSize: CGFloat = 11
+    @State private var textWidth: CGFloat = 0
+    @State private var offset: CGFloat = 0
+
+    private let gap: CGFloat = 28
+
+    var body: some View {
+        GeometryReader { geo in
+            let overflow = textWidth > geo.size.width + 1
+            HStack(spacing: gap) {
+                Text(text)
+                    .font(.system(size: fontSize))
+                    .fixedSize()
+                    .background(
+                        GeometryReader { g in
+                            Color.clear.onAppear { textWidth = g.size.width }
+                        }
+                    )
+                if overflow {
+                    Text(text).font(.system(size: fontSize)).fixedSize()
+                }
+            }
+            .offset(x: overflow ? offset : 0)
+            .frame(width: geo.size.width, alignment: overflow ? .leading : .center)
+            .clipped()
+            .onChange(of: textWidth) { w in
+                if w > geo.size.width + 1 { startScrolling(w) }
+            }
+            .onAppear {
+                if textWidth > geo.size.width + 1 { startScrolling(textWidth) }
+            }
+        }
+        .frame(height: fontSize + 4)
+    }
+
+    private func startScrolling(_ w: CGFloat) {
+        offset = 0
+        let distance = w + gap
+        withAnimation(.linear(duration: Double(distance) / 28.0).repeatForever(autoreverses: false)) {
+            offset = -distance
+        }
+    }
+}
+
+// Danh sách emoji của hệ thống (lấy theo thuộc tính Unicode của iOS)
+enum EmojiCatalog {
+    static let icons = ["face.smiling", "pawprint.fill", "fork.knife", "sportscourt.fill", "car.fill", "lightbulb.fill"]
+
+    private static let ranges: [[ClosedRange<UInt32>]] = [
+        [0x1F600...0x1F64F, 0x1F910...0x1F93A, 0x1F970...0x1F97A, 0x1FAE0...0x1FAF8,
+         0x1F440...0x1F487, 0x1F90C...0x1F90F, 0x270A...0x270D, 0x261D...0x261D,
+         0x1F493...0x1F49F, 0x2764...0x2764, 0x1F9E1...0x1F9E1, 0x1F4A2...0x1F4AB],
+        [0x1F400...0x1F43F, 0x1F980...0x1F9AE, 0x1F330...0x1F344, 0x1F490...0x1F490,
+         0x1F311...0x1F32C, 0x1FAB0...0x1FABF, 0x2600...0x26C8],
+        [0x1F32D...0x1F32F, 0x1F345...0x1F37F, 0x1F950...0x1F96F, 0x1F9C0...0x1F9CB,
+         0x1FAD0...0x1FADB, 0x2615...0x2615],
+        [0x1F380...0x1F393, 0x1F3A0...0x1F3CA, 0x1F3CF...0x1F3D3, 0x1F94A...0x1F94F,
+         0x1F93C...0x1F93F, 0x26BD...0x26BE, 0x1F9E9...0x1F9FF],
+        [0x1F680...0x1F6C5, 0x1F6D1...0x1F6D7, 0x1F6DC...0x1F6DF, 0x1F6E0...0x1F6EC,
+         0x1F6F0...0x1F6FC, 0x1F3D4...0x1F3DF, 0x1F3E0...0x1F3F0, 0x1F5FB...0x1F5FF,
+         0x1F30D...0x1F310],
+        [0x1F4A0...0x1F4A1, 0x1F4A3...0x1F4A9, 0x1F4AC...0x1F4FF, 0x1F500...0x1F53D,
+         0x1F550...0x1F567, 0x1F5A4...0x1F5A4, 0x1F7E0...0x1F7EB, 0x1FA70...0x1FAAF,
+         0x2705...0x2705, 0x274C...0x274C, 0x2753...0x2757, 0x2795...0x2797,
+         0x2B50...0x2B50, 0x2B55...0x2B55, 0x1F170...0x1F19A]
+    ]
+
+    static let all: [[String]] = ranges.map { group in
+        var out: [String] = []
+        var seen = Set<String>()
+        for r in group {
+            for v in r {
+                guard let sc = Unicode.Scalar(v) else { continue }
+                let p = sc.properties
+                var s: String? = nil
+                if p.isEmojiPresentation {
+                    s = String(sc)
+                } else if p.isEmoji && v > 0xFF {
+                    s = String(sc) + "\u{FE0F}"
+                }
+                if let e = s, !seen.contains(e) {
+                    seen.insert(e)
+                    out.append(e)
+                }
+            }
+        }
+        return out
+    }
+}
