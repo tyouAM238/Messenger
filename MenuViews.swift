@@ -127,7 +127,19 @@ struct SchedulerView: View {
     @State private var text = ""
     @State private var date = Date().addingTimeInterval(300)
     @State private var imageFile: String? = nil
+    @State private var replyToID: UUID? = nil
     @State private var alertText: String? = nil
+
+    private func recentMessages(_ c: Chat) -> [Message] {
+        let list = c.messages.filter { $0.system != true && $0.removed != true && ($0.imageFile != nil || !$0.text.isEmpty) }
+        return Array(list.suffix(40).reversed())
+    }
+
+    private func messageLabel(_ c: Chat, _ m: Message) -> String {
+        let who = m.senderID == nil ? "Tôi" : store.displayName(c, m.senderID)
+        let body = m.imageFile != nil ? "🖼 Ảnh" : String(m.text.prefix(40))
+        return who + ": " + body
+    }
 
     private var selectedChat: Chat? {
         guard let id = chatID else { return nil }
@@ -159,6 +171,14 @@ struct SchedulerView: View {
                         Text("Thành viên đầu tiên").tag(nil as UUID?)
                         ForEach(c.memberIDs, id: \.self) { pid in
                             Text(store.displayName(c, pid)).tag(pid as UUID?)
+                        }
+                    }
+                }
+                if let c = selectedChat, !recentMessages(c).isEmpty {
+                    Picker("Trả lời tin nhắn", selection: $replyToID) {
+                        Text("Không (nhắn thường)").tag(nil as UUID?)
+                        ForEach(recentMessages(c)) { m in
+                            Text(messageLabel(c, m)).tag(m.id as UUID?)
                         }
                     }
                 }
@@ -208,6 +228,7 @@ struct SchedulerView: View {
         }
         .navigationTitle("Đặt lịch tin nhắn")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: chatID) { _ in replyToID = nil }
         .alert("Thông báo",
                isPresented: Binding(get: { alertText != nil },
                                     set: { if !$0 { alertText = nil } }),
@@ -245,9 +266,11 @@ struct SchedulerView: View {
                 alertText = "Cần cho phép thông báo trong Cài đặt → Thông báo → Messenger."
                 return
             }
-            store.addSchedule(chatID: c.id, senderID: sender, text: t, imageFile: attached, date: date)
+            store.addSchedule(chatID: c.id, senderID: sender, text: t, imageFile: attached, date: date,
+                              replyToID: replyToID)
             text = ""
             imageFile = nil
+            replyToID = nil
             alertText = "Đã lưu lịch. Đến giờ sẽ có thông báo và tin nhắn xuất hiện trong đoạn chat."
         }
     }
@@ -302,7 +325,8 @@ struct RulesView: View {
                                     Text("Tắt").font(.caption).foregroundColor(.gray)
                                 }
                             }
-                            Text("Trả lời: " + r.replies.joined(separator: " / ") + (r.imageFile != nil ? " + 🖼 Ảnh" : ""))
+                            Text("Trả lời" + (r.quoteReply == true ? " (quote)" : "") + ": "
+                                 + r.replies.joined(separator: " / ") + (r.imageFile != nil ? " + 🖼 Ảnh" : ""))
                                 .font(.footnote)
                                 .foregroundColor(.gray)
                                 .lineLimit(2)
@@ -344,6 +368,7 @@ struct RuleEditor: View {
     @State private var trigger = ""
     @State private var repliesText = ""
     @State private var imageFile: String? = nil
+    @State private var quoteReply = false
     @State private var enabled = true
 
     private var isExisting: Bool {
@@ -376,6 +401,7 @@ struct RuleEditor: View {
                             Text(p.name).tag(p.id as UUID?)
                         }
                     }
+                    Toggle("Trả lời trực tiếp (quote) tin nhắn của tôi", isOn: $quoteReply)
                     Toggle("Đang bật", isOn: $enabled)
                 }
                 if isExisting {
@@ -402,7 +428,7 @@ struct RuleEditor: View {
                             .filter { !$0.isEmpty }
                         store.saveRule(AutoRule(id: ruleID, chatID: chatID, senderID: senderID,
                                                 trigger: trigger.trimmed, replies: lines, enabled: enabled,
-                                                imageFile: imageFile))
+                                                imageFile: imageFile, quoteReply: quoteReply))
                         dismiss()
                     }
                     .disabled(trigger.trimmed.isEmpty || (repliesText.trimmed.isEmpty && imageFile == nil))
@@ -415,6 +441,7 @@ struct RuleEditor: View {
                     trigger = r.trigger
                     repliesText = r.replies.joined(separator: "\n")
                     imageFile = r.imageFile
+                    quoteReply = r.quoteReply == true
                     enabled = r.enabled
                 }
             }
