@@ -15,12 +15,21 @@ struct ChatView: View {
     @State private var text = ""
     @State private var showSettings = false
     @State private var showEmoji = false
-    @State private var photoItem: PhotosPickerItem?
     @State private var statusShownFor: UUID? = nil
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
     @State private var showDeleteDialog = false
     @State private var editingTime: IDBox? = nil
+    @State private var showPlus = false
+    @State private var panelPhotos: [PhotosPickerItem] = []
+    @State private var replying: UUID? = nil
+    @State private var composerSender: UUID? = nil
+    @State private var showSenderSheet = false
+    @State private var overlayMessage: UUID? = nil
+    @State private var barAppeared = false
+    @State private var reactionSheet: IDBox? = nil
+    @State private var showMoreReactions = false
+    @State private var moreReactionTarget: UUID? = nil
 
     init(chatID: UUID) {
         self.chatID = chatID
@@ -65,15 +74,33 @@ struct ChatView: View {
                 selectionBar(chat)
             } else {
                 composer(chat)
-                if showEmoji { emojiPanel }
+                if showPlus {
+                    plusPanel
+                } else if showEmoji {
+                    emojiPanel
+                }
             }
         }
         .background(backgroundView(chat).ignoresSafeArea())
+        .overlay { overlayLayer(chat) }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .sheet(item: $editingTime) { box in
             TimeEditSheet(chatID: chatID, messageID: box.id)
+        }
+        .sheet(item: $reactionSheet) { box in
+            ReactionsSheet(chatID: chatID, messageID: box.id)
+        }
+        .sheet(isPresented: $showSenderSheet) {
+            SenderSheet(chatID: chatID, selection: $composerSender)
+        }
+        .sheet(isPresented: $showMoreReactions) {
+            EmojiPickerSheet { e in
+                if let id = moreReactionTarget {
+                    reactTo(id, e)
+                }
+            }
         }
         .confirmationDialog("Xóa \(selected.count) tin nhắn?",
                             isPresented: $showDeleteDialog,
@@ -100,15 +127,9 @@ struct ChatView: View {
         .onDisappear {
             if store.openChatID == chatID { store.openChatID = nil }
         }
-        .onChange(of: photoItem) { item in
-            guard let item = item else { return }
-            Task { @MainActor in
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let file = ImageStore.save(data, maxSide: 1280) {
-                    store.sendImage(chatID, file: file)
-                }
-                photoItem = nil
-            }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            showPlus = false
+            showEmoji = false
         }
     }
 
@@ -181,6 +202,7 @@ struct ChatView: View {
             .simultaneousGesture(TapGesture().onEnded {
                 hideKeyboard()
                 showEmoji = false
+                showPlus = false
             })
             .onAppear { scrollToBottom(proxy, animated: false) }
             .onChange(of: chat.messages.count) { _ in scrollToBottom(proxy, animated: true) }
@@ -227,13 +249,14 @@ struct ChatView: View {
         let showTime = prev == nil || m.date.timeIntervalSince(prev!.date) > 3600
         let prevHasStatus = prev != nil && statusShownFor == prev!.id
         let hasStatus = statusShownFor == m.id
-        // Khi nhãn "Đã gửi" đang nằm giữa hai tin thì hai tin chưa nối liền nhau
         let firstOfRun = prev == nil || showTime || prev!.senderID != m.senderID
             || prev!.system == true || prevHasStatus
         let lastOfRun = next == nil || next!.senderID != m.senderID
             || next!.date.timeIntervalSince(m.date) > 3600 || next!.system == true || hasStatus
         let avatarOnLast = next == nil || next!.senderID != m.senderID
             || next!.date.timeIntervalSince(m.date) > 3600 || next!.system == true
+        let original: Message? = m.replyTo.flatMap { rid in chat.messages.first(where: { $0.id == rid }) }
+        let hasReactions = !(m.reactions ?? [:]).isEmpty
 
         if showTime {
             Button {
@@ -272,10 +295,23 @@ struct ChatView: View {
                         Color.clear.frame(width: 28, height: 28)
                     }
                 }
-                bubble(chat, m, mine, firstOfRun, lastOfRun)
+                VStack(alignment: mine ? .trailing : .leading, spacing: 2) {
+                    if let o = original {
+                        replyHeader(chat, m, o, mine)
+                    }
+                    bubble(chat, m, mine, firstOfRun, lastOfRun)
+                        .overlay(alignment: mine ? .bottomTrailing : .bottomLeading) {
+                            if hasReactions {
+                                reactionBadge(m)
+                                    .offset(y: 14)
+                                    .transition(.scale(scale: 0.2).combined(with: .opacity))
+                            }
+                        }
+                }
                 if !mine { Spacer(minLength: 60) }
             }
             .padding(.top, (firstOfRun && prev != nil) ? 6 : 0)
+            .padding(.bottom, hasReactions ? 16 : 0)
             .contentShape(Rectangle())
             .onTapGesture {
                 if selecting { toggleSelect(m.id) }
@@ -300,6 +336,63 @@ struct ChatView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .top)))
             }
         }
+    }
+
+    private func snippet(_ chat: Chat, _ o: Message) -> String {
+        if o.removed == true { return "Tin nhắn đã bị gỡ" }
+        if o.imageFile != nil { return "Ảnh" }
+        if o.isLike { return (o.text.isEmpty || o.text == likeToken) ? "👍" : o.text }
+        return o.text
+    }
+
+    private func replyHeader(_ chat: Chat, _ m: Message, _ o: Message, _ mine: Bool) -> some View {
+        let sName = m.senderID == nil ? "Bạn" : store.displayName(chat, m.senderID)
+        var tName = ""
+        if o.senderID == m.senderID {
+            tName = "chính mình"
+        } else if o.senderID == nil {
+            tName = "bạn"
+        } else {
+            tName = store.displayName(chat, o.senderID)
+        }
+        return VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+            HStack(spacing: 3) {
+                Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 9))
+                Text(sName + " đã trả lời " + tName).font(.system(size: 11))
+            }
+            .foregroundColor(.gray)
+            Text(snippet(chat, o))
+                .font(.system(size: 14))
+                .foregroundColor(Color(white: 0.8))
+                .lineLimit(2)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(white: 0.22))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private func reactionBadge(_ m: Message) -> some View {
+        let r = m.reactions ?? [:]
+        let emojis = Array(Set(r.values)).sorted()
+        return Button {
+            reactionSheet = IDBox(id: m.id)
+        } label: {
+            HStack(spacing: 2) {
+                ForEach(emojis, id: \.self) { e in
+                    Text(e).font(.system(size: 13))
+                }
+                if r.count > 1 {
+                    Text("\(r.count)").font(.system(size: 11)).foregroundColor(.white)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color(white: 0.15))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.black.opacity(0.6), lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
     }
 
     private func toggleSelect(_ id: UUID) {
@@ -333,7 +426,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func bubble(_ chat: Chat, _ m: Message, _ mine: Bool, _ first: Bool, _ last: Bool) -> some View {
+    private func bubbleContent(_ chat: Chat, _ m: Message, _ mine: Bool, _ first: Bool, _ last: Bool) -> some View {
         let big: CGFloat = 19
         let small: CGFloat = 5
         let shape = BubbleShape(tl: (!mine && !first) ? small : big,
@@ -366,91 +459,350 @@ struct ChatView: View {
                     .clipShape(shape)
             }
         }
-        .contextMenu {
-            if !m.text.isEmpty && !m.isLike {
+    }
+
+    private func bubble(_ chat: Chat, _ m: Message, _ mine: Bool, _ first: Bool, _ last: Bool) -> some View {
+        bubbleContent(chat, m, mine, first, last)
+            .onLongPressGesture(minimumDuration: 0.3) {
+                if selecting { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                hideKeyboard()
+                withAnimation(.easeOut(duration: 0.2)) { overlayMessage = m.id }
+                DispatchQueue.main.async { barAppeared = true }
+            }
+    }
+
+    // MARK: Menu khi nhấn giữ tin nhắn (thả cảm xúc, trả lời, sao chép...)
+
+    private func closeOverlay() {
+        withAnimation(.easeOut(duration: 0.2)) { overlayMessage = nil }
+        barAppeared = false
+    }
+
+    private func reactTo(_ messageID: UUID, _ emoji: String) {
+        let key = composerSender?.uuidString ?? "me"
+        closeOverlay()
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.5)) {
+            store.toggleReaction(chatID, messageID: messageID, reactor: key, emoji: emoji)
+        }
+    }
+
+    @ViewBuilder
+    private func overlayLayer(_ chat: Chat) -> some View {
+        if let id = overlayMessage, let m = chat.messages.first(where: { $0.id == id }) {
+            actionOverlay(chat, m)
+        }
+    }
+
+    private func actionOverlay(_ chat: Chat, _ m: Message) -> some View {
+        let mine = m.senderID == nil
+        return ZStack {
+            Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+            Color.black.opacity(0.4).ignoresSafeArea()
+            VStack(alignment: mine ? .trailing : .leading, spacing: 12) {
+                Spacer()
+                reactionBar(m)
+                bubbleContent(chat, m, mine, true, true)
+                menuCard(chat, m)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { closeOverlay() }
+        .transition(.opacity)
+    }
+
+    private func reactionBar(_ m: Message) -> some View {
+        let emojis = ["❤️", "😆", "😮", "😢", "😡", "👍"]
+        return HStack(spacing: 14) {
+            ForEach(Array(emojis.enumerated()), id: \.offset) { i, e in
                 Button {
-                    UIPasteboard.general.string = m.text
+                    reactTo(m.id, e)
                 } label: {
-                    Label("Sao chép", systemImage: "doc.on.doc")
+                    Text(e)
+                        .font(.system(size: 30))
+                        .scaleEffect(barAppeared ? 1.0 : 0.1)
+                        .animation(.spring(response: 0.4, dampingFraction: 0.55).delay(Double(i) * 0.035),
+                                   value: barAppeared)
                 }
             }
+            Image(systemName: "camera.fill")
+                .font(.system(size: 14))
+                .foregroundColor(.white)
+                .frame(width: 32, height: 32)
+                .background(messengerBlue)
+                .clipShape(Circle())
             Button {
-                hideKeyboard()
+                moreReactionTarget = m.id
+                showMoreReactions = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Color(white: 0.3))
+                    .clipShape(Circle())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color(white: 0.16))
+        .clipShape(Capsule())
+    }
+
+    private func menuRow(_ title: String, _ icon: String, destructive: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).foregroundColor(destructive ? Color.red : Color.white)
+                Spacer()
+                Image(systemName: icon).foregroundColor(destructive ? Color.red : Color.white)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func menuCard(_ chat: Chat, _ m: Message) -> some View {
+        VStack(spacing: 0) {
+            menuRow("Trả lời", "arrowshape.turn.up.left") {
+                replying = m.id
+                closeOverlay()
+            }
+            Divider().background(Color(white: 0.3))
+            if !m.text.isEmpty && !m.isLike {
+                menuRow("Sao chép", "doc.on.doc") {
+                    UIPasteboard.general.string = m.text
+                    closeOverlay()
+                }
+                Divider().background(Color(white: 0.3))
+            }
+            menuRow("Chọn", "checkmark.circle") {
+                closeOverlay()
                 selected = [m.id]
                 selecting = true
-            } label: {
-                Label("Chọn", systemImage: "checkmark.circle")
+            }
+            Divider().background(Color(white: 0.3))
+            menuRow("Thu hồi", "arrow.uturn.backward.circle", destructive: true) {
+                store.removeMessages(chatID, ids: [m.id], hard: false)
+                closeOverlay()
+            }
+            Divider().background(Color(white: 0.3))
+            menuRow("Xóa hẳn", "trash", destructive: true) {
+                store.removeMessages(chatID, ids: [m.id], hard: true)
+                closeOverlay()
+            }
+        }
+        .frame(width: 250)
+        .background(Color(white: 0.16))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // MARK: Ô nhập (giao diện mới của Messenger)
+
+    private func senderIcon(_ chat: Chat) -> some View {
+        Group {
+            if let sid = composerSender {
+                AvatarView(file: store.person(sid)?.avatarFile, size: 26)
+                    .overlay(Circle().stroke(themeColor(chat), lineWidth: 2))
+            } else {
+                Image(systemName: "mic.fill").font(.system(size: 22))
             }
         }
     }
 
-    // MARK: Ô nhập
+    private func replyBanner(_ chat: Chat, _ o: Message) -> some View {
+        let name = o.senderID == nil ? "chính mình" : store.displayName(chat, o.senderID)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Đang trả lời **\(name)**")
+                    .font(.system(size: 13))
+                    .foregroundColor(.white)
+                Text(snippet(chat, o))
+                    .font(.system(size: 13))
+                    .foregroundColor(.gray)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                replying = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color(white: 0.3))
+                    .clipShape(Circle())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
 
     private func composer(_ chat: Chat) -> some View {
         let color = themeColor(chat)
         let empty = text.trimmed.isEmpty
-        return HStack(spacing: 14) {
-            if empty {
-                Button { } label: {
-                    Image(systemName: "plus.circle.fill").font(.system(size: 28))
-                }
-                Button { } label: {
-                    Image(systemName: "camera.fill").font(.system(size: 24))
-                }
-                PhotosPicker(selection: $photoItem, matching: .images) {
-                    Image(systemName: "photo.fill").font(.system(size: 24))
-                }
-                Button { } label: {
-                    Image(systemName: "mic.fill").font(.system(size: 24))
-                }
-            } else {
-                Image(systemName: "chevron.right").font(.system(size: 20, weight: .semibold))
+        let replyTarget: Message? = replying.flatMap { rid in chat.messages.first(where: { $0.id == rid }) }
+        return VStack(spacing: 0) {
+            if let o = replyTarget {
+                replyBanner(chat, o)
             }
-            HStack(spacing: 6) {
-                TextField("Aa", text: $text, axis: .vertical)
-                    .lineLimit(1...5)
-                    .foregroundColor(.white)
-                Button {
-                    showEmoji.toggle()
-                } label: {
-                    Image(systemName: "face.smiling.fill").font(.system(size: 24))
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color(white: 0.2))
-            .clipShape(RoundedRectangle(cornerRadius: 22))
-            if empty {
-                Button {
-                    store.sendLike(chatID)
-                } label: {
-                    QuickEmojiView(token: chat.quickEmoji, color: color, size: 28)
-                }
-            } else {
-                Button {
-                    sendText()
-                } label: {
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 16))
+            HStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        showPlus.toggle()
+                        if showPlus {
+                            showEmoji = false
+                            hideKeyboard()
+                        }
+                    } label: {
+                        Image(systemName: showPlus ? "xmark" : "plus")
+                            .font(.system(size: 22, weight: .semibold))
+                            .frame(width: 26)
+                    }
+                    TextField("Aa", text: $text, axis: .vertical)
+                        .lineLimit(1...5)
                         .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
-                        .background(color)
-                        .clipShape(Circle())
+                    if empty {
+                        Button {
+                            showSenderSheet = true
+                        } label: {
+                            senderIcon(chat)
+                        }
+                        Button {
+                            showEmoji.toggle()
+                            if showEmoji {
+                                showPlus = false
+                                hideKeyboard()
+                            }
+                        } label: {
+                            Image(systemName: "face.smiling.fill").font(.system(size: 24))
+                        }
+                    } else {
+                        Image(systemName: "magnifyingglass").font(.system(size: 18))
+                        Button {
+                            sendText()
+                        } label: {
+                            Image(systemName: "paperplane.fill")
+                                .font(.system(size: 15))
+                                .foregroundColor(.white)
+                                .frame(width: 44, height: 30)
+                                .background(color)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.4))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                if empty {
+                    Button {
+                        store.sendLike(chatID, as: composerSender)
+                    } label: {
+                        QuickEmojiView(token: chat.quickEmoji, color: color, size: 28)
+                    }
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: empty)
+            .foregroundColor(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .background(Color.black.opacity(0.25))
+    }
+
+    // Bảng hiện ra khi bấm dấu + (như ảnh Messenger mới)
+    private func plusItem(_ icon: String, _ title: String, _ tint: Color) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 22))
+                .foregroundColor(tint)
+                .frame(width: 62, height: 62)
+                .background(Color(white: 0.2))
+                .clipShape(Circle())
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundColor(.white)
+                .lineLimit(1)
+        }
+        .frame(width: 72)
+    }
+
+    @ViewBuilder
+    private var photoGrid: some View {
+        if #available(iOS 17.0, *) {
+            PhotosPicker("", selection: $panelPhotos, maxSelectionCount: 10, matching: .images)
+                .photosPickerStyle(.inline)
+                .frame(height: 280)
+        } else {
+            PhotosPicker(selection: $panelPhotos, maxSelectionCount: 10, matching: .images) {
+                Label("Chọn ảnh từ thư viện", systemImage: "photo")
+                    .foregroundColor(.white)
+                    .padding(14)
+            }
+        }
+    }
+
+    private var plusPanel: some View {
+        VStack(spacing: 12) {
+            Capsule()
+                .fill(Color(white: 0.45))
+                .frame(width: 40, height: 5)
+                .padding(.top, 8)
+            HStack(spacing: 6) {
+                plusItem("camera.fill", "Camera", .white)
+                plusItem("location.fill", "Vị trí", Color(hex: 0x3B82F6))
+                plusItem("doc.fill", "File", Color(hex: 0xA855F7))
+                plusItem("gamecontroller.fill", "Game", Color(hex: 0x38BDF8))
+                plusItem("sparkles", "Tưởng tượng", .white)
+            }
+            photoGrid
+            if !panelPhotos.isEmpty {
+                Button {
+                    sendPanelPhotos()
+                } label: {
+                    Text("Gửi \(panelPhotos.count) ảnh")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(messengerBlue)
+                        .clipShape(Capsule())
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: empty)
-        .foregroundColor(color)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.black.opacity(0.35))
+        .background(Color(white: 0.13))
+        .clipShape(BubbleShape(tl: 22, tr: 22, bl: 0, br: 0))
+    }
+
+    private func sendPanelPhotos() {
+        let items = panelPhotos
+        let sender = composerSender
+        panelPhotos = []
+        showPlus = false
+        Task { @MainActor in
+            for item in items {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let file = ImageStore.save(data, maxSide: 1280) {
+                    store.sendImage(chatID, file: file, as: sender)
+                }
+            }
+        }
     }
 
     private func sendText() {
         let t = text.trimmed
         guard !t.isEmpty else { return }
         text = ""
-        store.sendMessage(chatID, text: t)
+        let r = replying
+        replying = nil
+        store.sendMessage(chatID, text: t, as: composerSender, replyTo: r)
     }
 
     private var emojiPanel: some View {
@@ -1065,5 +1417,181 @@ struct TimeEditSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Chọn người nhắn (khi bấm micro)
+
+struct SenderSheet: View {
+    let chatID: UUID
+    @Binding var selection: UUID?
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+
+    init(chatID: UUID, selection: Binding<UUID?>) {
+        self.chatID = chatID
+        self._selection = selection
+    }
+
+    private func row(_ avatar: String?, _ name: String, _ isSelected: Bool) -> some View {
+        HStack(spacing: 12) {
+            AvatarView(file: avatar, size: 40)
+            Text(name).foregroundColor(.primary)
+            Spacer()
+            if isSelected {
+                Image(systemName: "checkmark.circle.fill").foregroundColor(messengerBlue)
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let chat = store.chat(chatID) {
+                    Section(footer: Text("Tin nhắn bạn gõ sau đó sẽ nằm về phía người được chọn. Chọn lại \"Tôi\" để nhắn bình thường.")) {
+                        Button {
+                            selection = nil
+                            dismiss()
+                        } label: {
+                            row(store.data.me.avatarFile, "Tôi nhắn (" + store.displayName(chat, nil) + ")", selection == nil)
+                        }
+                        ForEach(store.participants(chat), id: \.self) { pid in
+                            Button {
+                                selection = pid
+                                dismiss()
+                            } label: {
+                                row(store.person(pid)?.avatarFile, store.displayName(chat, pid) + " nhắn", selection == pid)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Ai đang nhắn?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Danh sách cảm xúc của một tin nhắn
+
+struct ReactionsSheet: View {
+    let chatID: UUID
+    let messageID: UUID
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+
+    init(chatID: UUID, messageID: UUID) {
+        self.chatID = chatID
+        self.messageID = messageID
+    }
+
+    private func personFor(_ key: String) -> Person? {
+        if key == "me" { return nil }
+        return store.person(UUID(uuidString: key))
+    }
+
+    var body: some View {
+        let chat = store.chat(chatID)
+        let msg = chat?.messages.first(where: { $0.id == messageID })
+        let items = (msg?.reactions ?? [:]).sorted { $0.key < $1.key }
+        NavigationStack {
+            List {
+                if items.isEmpty {
+                    Text("Chưa có cảm xúc nào.").foregroundColor(.gray)
+                }
+                ForEach(items, id: \.key) { item in
+                    let isMe = item.key == "me"
+                    let p = personFor(item.key)
+                    Button {
+                        if isMe {
+                            store.toggleReaction(chatID, messageID: messageID, reactor: "me", emoji: item.value)
+                        } else {
+                            store.toggleReaction(chatID, messageID: messageID, reactor: item.key, emoji: item.value)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            AvatarView(file: isMe ? store.data.me.avatarFile : p?.avatarFile, size: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(isMe ? store.data.me.name : (p?.name ?? "Người dùng"))
+                                    .foregroundColor(.primary)
+                                Text("Nhấn để gỡ").font(.caption).foregroundColor(.gray)
+                            }
+                            Spacer()
+                            Text(item.value).font(.system(size: 26))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Cảm xúc")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Chọn emoji bất kỳ để thả cảm xúc
+
+struct EmojiPickerSheet: View {
+    var onPick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var category = 0
+
+    init(onPick: @escaping (String) -> Void) {
+        self.onPick = onPick
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 12) {
+                        ForEach(EmojiCatalog.all[category], id: \.self) { e in
+                            Button {
+                                onPick(e)
+                                dismiss()
+                            } label: {
+                                Text(e).font(.system(size: 32))
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+                HStack {
+                    ForEach(0..<EmojiCatalog.icons.count, id: \.self) { i in
+                        Button {
+                            category = i
+                        } label: {
+                            Image(systemName: EmojiCatalog.icons[i])
+                                .font(.system(size: 20))
+                                .foregroundColor(category == i ? .white : .gray)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(category == i ? Color(white: 0.25) : Color.clear)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+            .navigationTitle("Chọn cảm xúc")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
     }
 }
