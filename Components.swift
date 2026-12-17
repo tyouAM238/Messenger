@@ -242,134 +242,112 @@ struct QuickEmojiView: View {
     }
 }
 
-// Bảng màu khung ghi chú (24 màu, chữ trắng đều đọc được)
-let songBubbleColors: [UInt32] = [
+let notePalette: [UInt32] = [
     0x7A4B1C, 0xA3222B, 0x1F6F6A, 0x5B3A8C, 0x2C5E9E, 0x8A3F6B,
-    0xB3541E, 0x2E7D4F, 0x1F3B4D, 0x4A1A5E, 0x3A4BA8, 0x6B7A1C,
-    0xC2385A, 0x177E9E, 0x4C8C2B, 0x9A7B16, 0x7B3FBF, 0x6E1423,
-    0x4A6572, 0xD2543F, 0x1E5631, 0x7C6BB8, 0x8F3B1B, 0x0F5F8C
+    0x1B3A57, 0x2E6B3A, 0x6B6B1F, 0xB4531A, 0x8B1E3F, 0x3F3D99,
+    0x3E4C59, 0x0E6E8C, 0x6A2C70, 0x6E1F1F, 0x14705A, 0x93421F,
+    0x4A6A8A, 0x7A3FBF, 0xB03A74, 0x4F7A1F, 0x8C6D1F, 0x2F3138
 ]
 
-// Dùng màu đã lưu của ghi chú; nếu chưa có (dữ liệu cũ) thì suy ra tạm từ tên bài hát
-func noteBubbleColor(_ index: Int?, title: String) -> Color {
-    if let i = index, i >= 0, i < songBubbleColors.count {
-        return Color(hex: songBubbleColors[i])
+func noteBubbleColor(index: Int?, title: String) -> Color {
+    if let i = index, i >= 0 {
+        return Color(hex: notePalette[i % notePalette.count])
     }
     var h = 0
     for u in title.unicodeScalars { h = (h &* 31 &+ Int(u.value)) % 100_003 }
-    return Color(hex: songBubbleColors[h % songBubbleColors.count])
+    return Color(hex: notePalette[h % notePalette.count])
+}
+
+struct NoteColorPicker: View {
+    @Binding var selection: Int?
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Button {
+                    selection = nil
+                } label: {
+                    Text("Tự động")
+                        .font(.caption)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(selection == nil ? messengerBlue : Color(white: 0.25))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.borderless)
+                ForEach(0..<notePalette.count, id: \.self) { i in
+                    Button {
+                        selection = i
+                    } label: {
+                        Circle()
+                            .fill(Color(hex: notePalette[i]))
+                            .frame(width: 30, height: 30)
+                            .overlay(Circle().stroke(Color.white, lineWidth: selection == i ? 3 : 0))
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
 }
 
 // Chữ chạy ngang lặp lại khi dài hơn khung (tên bài hát ngoài giao diện chính).
-// Dùng Core Animation (chạy trên GPU, độc lập với SwiftUI) nên luôn mượt, không giật khi layout thay đổi.
+// Vị trí được tính theo thời gian từng khung hình (không dùng animation lặp) nên chạy đều, không giật.
+// Tốc độ ~15 điểm/giây, đo từ ghi chú của Messenger gốc.
 struct MarqueeText: View {
     let text: String
     var fontSize: CGFloat = 11
+    @State private var textWidth: CGFloat = 0
+    @State private var start = Date()
+
+    private let gap: CGFloat = 11
+    private let speed: Double = 15
 
     var body: some View {
-        MarqueeRepresentable(text: text, fontSize: fontSize)
-            .frame(height: fontSize + 4)
-    }
-}
-
-private struct MarqueeRepresentable: UIViewRepresentable {
-    let text: String
-    let fontSize: CGFloat
-
-    func makeUIView(context: Context) -> MarqueeUIView {
-        MarqueeUIView()
-    }
-
-    func updateUIView(_ uiView: MarqueeUIView, context: Context) {
-        uiView.configure(text: text, fontSize: fontSize)
-    }
-}
-
-private final class MarqueeUIView: UIView {
-    private let container = UIView()
-    private let first = UILabel()
-    private let second = UILabel()
-    private let gap: CGFloat = 28
-    private let speed: CGFloat = 30          // điểm/giây
-    private var text = ""
-    private var fontSize: CGFloat = 11
-    private var appliedKey = ""
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        clipsToBounds = true
-        isUserInteractionEnabled = false
-        backgroundColor = .clear
-        for l in [first, second] {
-            l.textColor = .white
-            l.numberOfLines = 1
-            l.lineBreakMode = .byClipping
-            container.addSubview(l)
+        GeometryReader { geo in
+            let overflow = textWidth > geo.size.width + 1
+            TimelineView(.animation(minimumInterval: nil, paused: !overflow)) { ctx in
+                let period = Double(textWidth + gap)
+                let elapsed = ctx.date.timeIntervalSince(start)
+                let x: CGFloat = overflow ? -CGFloat((elapsed * speed).truncatingRemainder(dividingBy: period)) : 0
+                HStack(spacing: gap) {
+                    Text(text).font(.system(size: fontSize)).fixedSize()
+                    if overflow {
+                        Text(text).font(.system(size: fontSize)).fixedSize()
+                    }
+                }
+                .offset(x: x)
+                .frame(width: geo.size.width, alignment: overflow ? .leading : .center)
+            }
+            .clipped()
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.0), location: 0.0),
+                        .init(color: Color.black, location: 0.12),
+                        .init(color: Color.black, location: 0.96),
+                        .init(color: Color.black.opacity(0.0), location: 1.0)
+                    ],
+                    startPoint: .leading, endPoint: .trailing)
+            )
         }
-        addSubview(container)
-        NotificationCenter.default.addObserver(self, selector: #selector(restart),
-                                               name: UIApplication.didBecomeActiveNotification, object: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    deinit { NotificationCenter.default.removeObserver(self) }
-
-    func configure(text: String, fontSize: CGFloat) {
-        guard text != self.text || fontSize != self.fontSize else { return }
-        self.text = text
-        self.fontSize = fontSize
-        appliedKey = ""
-        setNeedsLayout()
-    }
-
-    @objc private func restart() {
-        appliedKey = ""
-        setNeedsLayout()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil { restart() }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let key = "\(text)|\(fontSize)|\(Int(bounds.width * 100))|\(Int(bounds.height * 100))"
-        guard key != appliedKey else { return }
-        appliedKey = key
-
-        let font = UIFont.systemFont(ofSize: fontSize)
-        for l in [first, second] {
-            l.font = font
-            l.text = text
-        }
-        let scale = window?.screen.scale ?? UIScreen.main.scale
-        let textW = ceil(first.intrinsicContentSize.width * scale) / scale
-        let h = bounds.height
-        container.layer.removeAllAnimations()
-
-        if textW <= bounds.width + 1 {
-            // Vừa khung: đứng yên, canh giữa
-            second.isHidden = true
-            container.frame = bounds
-            first.frame = CGRect(x: (bounds.width - textW) / 2, y: 0, width: textW, height: h)
-        } else {
-            let unit = textW + gap
-            second.isHidden = false
-            container.frame = CGRect(x: 0, y: 0, width: unit + textW, height: h)
-            first.frame = CGRect(x: 0, y: 0, width: textW, height: h)
-            second.frame = CGRect(x: unit, y: 0, width: textW, height: h)
-
-            let anim = CABasicAnimation(keyPath: "transform.translation.x")
-            anim.fromValue = 0
-            anim.toValue = -unit
-            anim.duration = CFTimeInterval(unit / speed)
-            anim.repeatCount = .infinity
-            anim.timingFunction = CAMediaTimingFunction(name: .linear)
-            anim.isRemovedOnCompletion = false
-            container.layer.add(anim, forKey: "marquee")
-        }
+        .frame(height: fontSize + 4)
+        .background(
+            Text(text)
+                .font(.system(size: fontSize))
+                .fixedSize()
+                .hidden()
+                .background(
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear { textWidth = g.size.width }
+                            .onChange(of: g.size.width) { w in textWidth = w }
+                    }
+                )
+        )
+        .onAppear { start = Date() }
     }
 }
 
