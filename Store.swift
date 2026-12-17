@@ -127,6 +127,8 @@ struct Message: Identifiable, Codable, Equatable {
     var seen: Bool?
     var removed: Bool?
     var system: Bool?
+    var replyTo: UUID?
+    var reactions: [String: String]?
 }
 
 struct Person: Identifiable, Codable, Equatable {
@@ -172,6 +174,7 @@ struct AutoRule: Identifiable, Codable, Equatable {
     var replies: [String]
     var enabled: Bool = true
     var imageFile: String?
+    var quoteReply: Bool?
 }
 
 struct Schedule: Identifiable, Codable, Equatable {
@@ -183,6 +186,7 @@ struct Schedule: Identifiable, Codable, Equatable {
     var created = Date()
     var delivered: Bool = false
     var imageFile: String?
+    var replyToID: UUID?
 }
 
 struct PlannedItem {
@@ -330,7 +334,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 // MARK: - Store
 
 final class Store: ObservableObject {
-    @Published var data = AppData() { didSet { normalizeNoteColors(); save() } }
+    @Published var data = AppData() { didSet { save() } }
     @Published var typing: [UUID: UUID] = [:]     // chatID → người đang nhập
     @Published var openChatID: UUID? = nil
     @Published var openRequest: UUID? = nil
@@ -345,47 +349,42 @@ final class Store: ObservableObject {
            let decoded = try? JSONDecoder().decode(AppData.self, from: d) {
             data = decoded
         }
-        normalizeNoteColors()
         NotificationDelegate.shared.store = self
+        assignMissingNoteColors()
     }
 
-    // Gán màu khung ghi chú bài hát: mỗi ghi chú một màu riêng, chỉ lặp khi đã dùng hết 24 màu.
-    // Màu được lưu lại nên không đổi mỗi lần mở app.
-    private func normalizeNoteColors() {
-        let n = songBubbleColors.count
-        func hasSong(_ s: String?) -> Bool { !(s ?? "").trimmed.isEmpty }
-        var d = data
-        var changed = false
-        var counts = [Int](repeating: 0, count: n)
-
-        if !hasSong(d.me.noteSong) {
-            if d.me.noteColor != nil { d.me.noteColor = nil; changed = true }
-        } else if let c = d.me.noteColor, c >= 0, c < n {
-            counts[c] += 1
-        }
-        for i in d.people.indices {
-            if !hasSong(d.people[i].noteSong) {
-                if d.people[i].noteColor != nil { d.people[i].noteColor = nil; changed = true }
-            } else if let c = d.people[i].noteColor, c >= 0, c < n {
-                counts[c] += 1
+    // Chọn màu khung ghi chú ít bị trùng nhất với các ghi chú nhạc đang có
+    func pickNoteColor(excludingPersonID: UUID?, isMe: Bool, title: String) -> Int {
+        var usage = Array(repeating: 0, count: notePalette.count)
+        for p in data.people where p.id != excludingPersonID {
+            if !(p.noteSong ?? "").trimmed.isEmpty, let c = p.noteColor, c >= 0, c < usage.count {
+                usage[c] += 1
             }
         }
+        if !isMe, !(data.me.noteSong ?? "").trimmed.isEmpty, let c = data.me.noteColor, c >= 0, c < usage.count {
+            usage[c] += 1
+        }
+        let minUse = usage.min() ?? 0
+        let candidates = usage.enumerated().filter { $0.element == minUse }.map { $0.offset }
+        var h = 0
+        for u in title.unicodeScalars { h = (h &* 31 &+ Int(u.value)) % 100_003 }
+        return candidates[h % candidates.count]
+    }
 
-        func pick() -> Int {
-            let low = counts.min() ?? 0
-            let c = counts.indices.filter { counts[$0] == low }.randomElement() ?? 0
-            counts[c] += 1
-            return c
+    private func assignMissingNoteColors() {
+        var changed = false
+        if !(data.me.noteSong ?? "").trimmed.isEmpty && data.me.noteColor == nil {
+            data.me.noteColor = pickNoteColor(excludingPersonID: nil, isMe: true, title: data.me.noteSong ?? "")
+            changed = true
         }
-        func valid(_ c: Int?) -> Bool { c != nil && c! >= 0 && c! < n }
-
-        if hasSong(d.me.noteSong), !valid(d.me.noteColor) {
-            d.me.noteColor = pick(); changed = true
+        for i in data.people.indices {
+            let p = data.people[i]
+            if !(p.noteSong ?? "").trimmed.isEmpty && p.noteColor == nil {
+                data.people[i].noteColor = pickNoteColor(excludingPersonID: p.id, isMe: false, title: p.noteSong ?? "")
+                changed = true
+            }
         }
-        for i in d.people.indices where hasSong(d.people[i].noteSong) && !valid(d.people[i].noteColor) {
-            d.people[i].noteColor = pick(); changed = true
-        }
-        if changed { data = d }
+        if changed { save() }
     }
 
     private func save() {
@@ -701,18 +700,33 @@ final class Store: ObservableObject {
         if changed { objectWillChange.send() }
     }
 
-    func sendMessage(_ chatID: UUID, text: String) {
-        appendMessage(chatID, Message(senderID: nil, text: text, date: Date()))
-        triggerReplies(chatID: chatID, userText: text)
+    func sendMessage(_ chatID: UUID, text: String, as sender: UUID? = nil, replyTo: UUID? = nil) {
+        let m = Message(senderID: sender, text: text, date: Date(), replyTo: replyTo)
+        appendMessage(chatID, m)
+        if sender == nil {
+            triggerReplies(chatID: chatID, userText: text, triggerID: m.id)
+        }
     }
 
-    func sendImage(_ chatID: UUID, file: String) {
-        appendMessage(chatID, Message(senderID: nil, text: "", imageFile: file, date: Date()))
+    func sendImage(_ chatID: UUID, file: String, as sender: UUID? = nil) {
+        appendMessage(chatID, Message(senderID: sender, text: "", imageFile: file, date: Date()))
     }
 
-    func sendLike(_ chatID: UUID) {
+    func sendLike(_ chatID: UUID, as sender: UUID? = nil) {
         let q = chat(chatID)?.quickEmoji ?? likeToken
-        appendMessage(chatID, Message(senderID: nil, text: q, date: Date(), isLike: true))
+        appendMessage(chatID, Message(senderID: sender, text: q, date: Date(), isLike: true))
+    }
+
+    func toggleReaction(_ chatID: UUID, messageID: UUID, reactor: String, emoji: String) {
+        guard let i = idx(chatID),
+              let j = data.chats[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        var r = data.chats[i].messages[j].reactions ?? [:]
+        if r[reactor] == emoji {
+            r[reactor] = nil
+        } else {
+            r[reactor] = emoji
+        }
+        data.chats[i].messages[j].reactions = r.isEmpty ? nil : r
     }
 
     // MARK: Tự trả lời
@@ -730,7 +744,7 @@ final class Store: ObservableObject {
         return min(max(seconds, 1.2), 15.0)
     }
 
-    private func triggerReplies(chatID: UUID, userText: String) {
+    private func triggerReplies(chatID: UUID, userText: String, triggerID: UUID) {
         guard let c = chat(chatID) else { return }
         let key = Store.normalize(userText)
         let candidates = data.rules.filter {
@@ -740,19 +754,23 @@ final class Store: ObservableObject {
         guard let replier = rule.senderID ?? participants(c).first else { return }
         let lines = rule.replies.map { $0.trimmed }.filter { !$0.isEmpty }
         let image = rule.imageFile
+        let quote = rule.quoteReply == true
         if lines.isEmpty && image == nil { return }
         Task { @MainActor in
-            for line in lines {
-                await self.simulateReply(chatID: chatID, senderID: replier, text: line, imageFile: nil)
+            for (n, line) in lines.enumerated() {
+                await self.simulateReply(chatID: chatID, senderID: replier, text: line, imageFile: nil,
+                                         replyTo: (n == 0 && quote) ? triggerID : nil)
             }
             if let img = image {
-                await self.simulateReply(chatID: chatID, senderID: replier, text: "", imageFile: img)
+                await self.simulateReply(chatID: chatID, senderID: replier, text: "", imageFile: img,
+                                         replyTo: (lines.isEmpty && quote) ? triggerID : nil)
             }
         }
     }
 
     @MainActor
-    private func simulateReply(chatID: UUID, senderID: UUID, text: String, imageFile: String?) async {
+    private func simulateReply(chatID: UUID, senderID: UUID, text: String, imageFile: String?,
+                               replyTo: UUID?) async {
         let readDelay = Double.random(in: 0.8...1.6)
         try? await Task.sleep(nanoseconds: UInt64(readDelay * 1_000_000_000))
         markSeen(chatID)
@@ -760,7 +778,8 @@ final class Store: ObservableObject {
         let seconds = imageFile != nil ? 1.5 : Store.typingDuration(for: text)
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
         withAnimation(.easeOut(duration: 0.2)) { typing[chatID] = nil }
-        appendMessage(chatID, Message(senderID: senderID, text: text, imageFile: imageFile, date: Date()))
+        appendMessage(chatID, Message(senderID: senderID, text: text, imageFile: imageFile,
+                                      date: Date(), replyTo: replyTo))
     }
 
     // MARK: Quy tắc, lịch
@@ -781,11 +800,13 @@ final class Store: ObservableObject {
         Date(timeIntervalSince1970: (d.timeIntervalSince1970 / 60).rounded(.down) * 60)
     }
 
-    func addSchedule(chatID: UUID, senderID: UUID, text: String, imageFile: String?, date: Date) {
+    func addSchedule(chatID: UUID, senderID: UUID, text: String, imageFile: String?, date: Date,
+                     replyToID: UUID? = nil) {
         let base = Store.minuteStart(date)
         let now = Date()
         if !text.isEmpty {
-            data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: text, date: base, created: now))
+            data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: text, date: base,
+                                           created: now, replyToID: replyToID))
         }
         if let f = imageFile {
             data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: "", date: base,
@@ -835,7 +856,8 @@ final class Store: ObservableObject {
             if item.fire <= now {
                 data.schedules[i].delivered = true
                 if !s.text.isEmpty {
-                    appendMessage(s.chatID, Message(senderID: s.senderID, text: s.text, date: item.fire))
+                    appendMessage(s.chatID, Message(senderID: s.senderID, text: s.text, date: item.fire,
+                                                    replyTo: s.replyToID))
                 }
                 if let f = s.imageFile {
                     appendMessage(s.chatID, Message(senderID: s.senderID, text: "", imageFile: f,
