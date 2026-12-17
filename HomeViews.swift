@@ -175,7 +175,7 @@ struct NoteTile: View {
     let note: String
     let song: String?
     let artist: String?
-    var colorIndex: Int? = nil
+    let colorIndex: Int?
     let isMine: Bool
 
     private var songT: String { (song ?? "").trimmed }
@@ -225,7 +225,7 @@ struct NoteTile: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(hasSong ? noteBubbleColor(colorIndex, title: songT) : Color(white: 0.22))
+                .background(hasSong ? noteBubbleColor(index: colorIndex, title: songT) : Color(white: 0.22))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: 88)
             }
@@ -346,6 +346,7 @@ struct NoteEditor: View {
     @State private var text = ""
     @State private var song = ""
     @State private var artist = ""
+    @State private var colorIndex: Int? = nil
     @State private var showSong = false
     @FocusState private var focused: Bool
 
@@ -382,6 +383,12 @@ struct NoteEditor: View {
                         store.data.me.noteSong = song.trimmed.isEmpty ? nil : String(song.trimmed.prefix(80))
                         store.data.me.noteArtist = (song.trimmed.isEmpty || artist.trimmed.isEmpty)
                             ? nil : String(artist.trimmed.prefix(80))
+                        if song.trimmed.isEmpty {
+                            store.data.me.noteColor = nil
+                        } else {
+                            store.data.me.noteColor = colorIndex
+                                ?? store.pickNoteColor(excludingPersonID: nil, isMe: true, title: song.trimmed)
+                        }
                         dismiss()
                     }
                     .font(.system(size: 17, weight: .semibold))
@@ -403,7 +410,10 @@ struct NoteEditor: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(hasSong ? noteBubbleColor(store.data.me.noteColor, title: song.trimmed) : Color(white: 0.2))
+                    .background(hasSong
+                                ? noteBubbleColor(index: colorIndex ?? store.pickNoteColor(excludingPersonID: nil, isMe: true, title: song.trimmed),
+                                                  title: song.trimmed)
+                                : Color(white: 0.2))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .frame(maxWidth: 260)
 
@@ -429,6 +439,11 @@ struct NoteEditor: View {
                                 Image(systemName: "person.fill").foregroundColor(.gray)
                                 TextField("Ca sĩ / người sáng tác", text: $artist).foregroundColor(.white)
                             }
+                            Text("Màu khung ghi chú")
+                                .font(.caption)
+                                .foregroundColor(.gray)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            NoteColorPicker(selection: $colorIndex)
                         }
                         .padding(12)
                         .background(Color(white: 0.14))
@@ -459,6 +474,7 @@ struct NoteEditor: View {
             text = store.data.me.note
             song = store.data.me.noteSong ?? ""
             artist = store.data.me.noteArtist ?? ""
+            colorIndex = store.data.me.noteColor
             showSong = !song.isEmpty
             focused = true
         }
@@ -528,7 +544,7 @@ struct NoteViewer: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(song.isEmpty ? Color(white: 0.2) : noteBubbleColor(p?.noteColor, title: song))
+                    .background(song.isEmpty ? Color(white: 0.2) : noteBubbleColor(index: p?.noteColor, title: song))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .frame(maxWidth: 280)
                     AvatarView(file: p?.avatarFile, size: 150)
@@ -703,6 +719,7 @@ struct PersonEditor: View {
     @State private var note = ""
     @State private var song = ""
     @State private var artist = ""
+    @State private var colorIndex: Int? = nil
     @State private var handle = ""
     @State private var joined = ""
     @State private var city = ""
@@ -728,6 +745,10 @@ struct PersonEditor: View {
                     TextField("Nội dung ghi chú", text: $note)
                     TextField("Tên bài hát (tuỳ chọn)", text: $song)
                     TextField("Ca sĩ / người sáng tác", text: $artist)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Màu khung ghi chú nhạc").font(.caption).foregroundColor(.gray)
+                        NoteColorPicker(selection: $colorIndex)
+                    }
                     if !fb.trimmed.isEmpty {
                         Button {
                             _ = openFacebookURL(fb) { url in openURL(url) }
@@ -768,6 +789,12 @@ struct PersonEditor: View {
                         p.noteSong = song.trimmed.isEmpty ? nil : String(song.trimmed.prefix(80))
                         p.noteArtist = (song.trimmed.isEmpty || artist.trimmed.isEmpty)
                             ? nil : String(artist.trimmed.prefix(80))
+                        if song.trimmed.isEmpty {
+                            p.noteColor = nil
+                        } else {
+                            p.noteColor = colorIndex
+                                ?? store.pickNoteColor(excludingPersonID: personID, isMe: false, title: song.trimmed)
+                        }
                         p.handle = handle.trimmed.isEmpty ? nil : handle.trimmed
                         p.joined = joined.trimmed.isEmpty ? nil : joined.trimmed
                         p.city = city.trimmed.isEmpty ? nil : city.trimmed
@@ -785,6 +812,7 @@ struct PersonEditor: View {
                     note = p.note
                     song = p.noteSong ?? ""
                     artist = p.noteArtist ?? ""
+                    colorIndex = p.noteColor
                     handle = p.handle ?? ""
                     joined = p.joined ?? ""
                     city = p.city ?? ""
