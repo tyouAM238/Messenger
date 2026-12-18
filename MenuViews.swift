@@ -308,39 +308,8 @@ struct RulesView: View {
 
     var body: some View {
         List {
-            Section {
-                Text("Khi bạn nhắn đúng nội dung (không phân biệt hoa thường) trong đoạn chat, người dùng giả sẽ hiện \"đang nhập…\" rồi tự trả lời. Mỗi dòng trong phần trả lời là một tin nhắn riêng.")
-                    .font(.footnote)
-                    .foregroundColor(.gray)
-            }
-            Section("Quy tắc") {
-                if store.data.rules.isEmpty {
-                    Text("Chưa có quy tắc nào. Nhấn + để thêm.").foregroundColor(.gray)
-                }
-                ForEach(store.data.rules) { r in
-                    Button {
-                        editing = IDBox(id: r.id)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("Bạn nhắn: “\(r.trigger)”").foregroundColor(.primary)
-                                Spacer()
-                                if !r.enabled {
-                                    Text("Tắt").font(.caption).foregroundColor(.gray)
-                                }
-                            }
-                            Text("Trả lời" + (r.quoteReply == true ? " (quote)" : "") + ": "
-                                 + r.replies.joined(separator: " / ") + (r.imageFile != nil ? " + 🖼 Ảnh" : "")
-                                 + (r.sendLike == true ? " + 👍" : ""))
-                                .font(.footnote)
-                                .foregroundColor(.gray)
-                                .lineLimit(2)
-                            Text(scopeText(r)).font(.caption2).foregroundColor(messengerBlue)
-                        }
-                    }
-                }
-                .onDelete { offsets in store.deleteRules(at: offsets) }
-            }
+            descriptionSection
+            rulesSection
         }
         .navigationTitle("Trả lời tự động")
         .navigationBarTitleDisplayMode(.inline)
@@ -358,9 +327,86 @@ struct RulesView: View {
         }
     }
 
-    private func scopeText(_ r: AutoRule) -> String {
-        if let cid = r.chatID, let c = store.chat(cid) { return "Áp dụng cho: " + store.title(c) }
+    private var descriptionSection: some View {
+        Section {
+            Text("Khi bạn nhắn đúng nội dung (không phân biệt hoa thường) trong đoạn chat, người dùng giả sẽ hiện \"đang nhập…\" rồi tự trả lời. Mỗi dòng trong phần trả lời là một tin nhắn riêng.")
+                .font(.footnote)
+                .foregroundColor(.gray)
+        }
+    }
+
+    private var rulesSection: some View {
+        Section("Quy tắc") {
+            if store.data.rules.isEmpty {
+                Text("Chưa có quy tắc nào.").foregroundColor(.gray)
+            }
+
+            ForEach(store.data.rules) { rule in
+                AutoRuleRow(
+                    rule: rule,
+                    scope: scopeText(rule)
+                ) {
+                    editing = IDBox(id: rule.id)
+                }
+            }
+            .onDelete { offsets in
+                store.deleteRules(at: offsets)
+            }
+        }
+    }
+
+    private func scopeText(_ rule: AutoRule) -> String {
+        if let chatID = rule.chatID, let chat = store.chat(chatID) {
+            return "Áp dụng cho: " + store.title(chat)
+        }
         return "Áp dụng cho: mọi đoạn chat"
+    }
+}
+
+private struct AutoRuleRow: View {
+    let rule: AutoRule
+    let scope: String
+    let onTap: () -> Void
+
+    private var replySummary: String {
+        var result = "Trả lời"
+        if rule.quoteReply == true {
+            result += " (quote)"
+        }
+        result += ": " + rule.replies.joined(separator: " / ")
+        if rule.imageFile != nil {
+            result += " + 🖼 Ảnh"
+        }
+        if rule.sendLike == true {
+            result += " + 👍"
+        }
+        return result
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text("Bạn nhắn: “\(rule.trigger)”")
+                        .foregroundColor(.primary)
+                    Spacer()
+                    if !rule.enabled {
+                        Text("Tắt")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                    }
+                }
+
+                Text(replySummary)
+                    .font(.footnote)
+                    .foregroundColor(.gray)
+                    .lineLimit(2)
+
+                Text(scope)
+                    .font(.caption2)
+                    .foregroundColor(messengerBlue)
+            }
+        }
     }
 }
 
