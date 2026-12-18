@@ -191,7 +191,7 @@ struct ChatView: View {
                             Spacer(minLength: 60)
                         }
                         .padding(.top, 6)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -230,12 +230,18 @@ struct ChatView: View {
         }
     }
 
-    // Cuộn sau khi bố cục tin mới đã đo xong → không bị lệch một tin
+    // Cuộn sau khi bố cục tin mới đã đo xong, rồi chốt lại một lần nữa
+    // để không bị thụt lại một đoạn khi chiều cao thay đổi (ba chấm biến mất, tin mới hiện)
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
         DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.03 : 0.0)) {
             if animated {
                 withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("bottom", anchor: .bottom) }
             } else {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+        }
+        if animated {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
         }
@@ -312,6 +318,7 @@ struct ChatView: View {
             }
             .padding(.top, (firstOfRun && prev != nil) ? 6 : 0)
             .padding(.bottom, hasReactions ? 16 : 0)
+            .modifier(SwipeToReply(enabled: !selecting, onReply: { replying = m.id }))
             .contentShape(Rectangle())
             .onTapGesture {
                 if selecting { toggleSelect(m.id) }
@@ -443,7 +450,7 @@ struct ChatView: View {
                     .padding(.vertical, 9)
                     .overlay(shape.stroke(Color(white: 0.4), lineWidth: 1))
             } else if m.isLike {
-                QuickEmojiView(token: m.text, color: themeColor(chat), size: 56)
+                QuickEmojiView(token: m.text, color: themeColor(chat), size: 46)
             } else if let file = m.imageFile, let img = ImageStore.load(file) {
                 Image(uiImage: img)
                     .resizable()
@@ -703,7 +710,7 @@ struct ChatView: View {
                     Button {
                         store.sendLike(chatID, as: composerSender)
                     } label: {
-                        QuickEmojiView(token: chat.quickEmoji, color: color, size: 28)
+                        QuickEmojiView(token: chat.quickEmoji, color: color, size: 26)
                     }
                 }
             }
@@ -1101,6 +1108,37 @@ struct CustomizeSheet: View {
                             Button("Xóa ảnh nền", role: .destructive) {
                                 store.setBackgroundImage(chatID, file: nil)
                             }
+                        }
+                    }
+                    if !(store.data.savedBackgrounds ?? []).isEmpty {
+                        Section("Nền đã lưu (dùng lại cho mọi đoạn chat)") {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 10) {
+                                ForEach(store.data.savedBackgrounds ?? [], id: \.self) { f in
+                                    Button {
+                                        store.setBackgroundImage(chatID, file: f)
+                                    } label: {
+                                        if let img = ImageStore.load(f) {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(height: 100)
+                                                .clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                                .overlay(RoundedRectangle(cornerRadius: 10)
+                                                    .stroke(Color.white, lineWidth: chat.backgroundFile == f ? 3 : 0))
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            store.removeSavedBackground(f)
+                                        } label: {
+                                            Label("Xóa khỏi danh sách", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 6)
                         }
                     }
                     Section {
