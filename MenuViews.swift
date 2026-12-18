@@ -128,6 +128,7 @@ struct SchedulerView: View {
     @State private var date = Date().addingTimeInterval(300)
     @State private var imageFile: String? = nil
     @State private var replyToID: UUID? = nil
+    @State private var sendLike = false
     @State private var alertText: String? = nil
 
     private func recentMessages(_ c: Chat) -> [Message] {
@@ -185,6 +186,7 @@ struct SchedulerView: View {
                 TextField("Nội dung tin nhắn (có thể để trống nếu gửi ảnh)", text: $text, axis: .vertical)
                     .lineLimit(2...6)
                 ImageAttachPicker(file: $imageFile)
+                Toggle("Gửi cảm xúc nhanh", isOn: $sendLike)
                 DatePicker("Thời gian", selection: $date, in: Date()...,
                            displayedComponents: [.date, .hourAndMinute])
                 Button {
@@ -205,7 +207,8 @@ struct SchedulerView: View {
                             Text(c.kind == .group ? store.displayName(c, s.senderID) + " · " + store.title(c)
                                                   : store.title(c))
                                 .font(.headline)
-                            Text(s.imageFile != nil ? (s.text.isEmpty ? "🖼 Ảnh" : s.text + " + 🖼 Ảnh") : s.text)
+                            Text(s.isLike == true ? "👍 Cảm xúc nhanh"
+                                 : (s.imageFile != nil ? (s.text.isEmpty ? "🖼 Ảnh" : s.text + " + 🖼 Ảnh") : s.text))
                             HStack {
                                 Text(planned[s.id]?.fire ?? s.date,
                                      format: .dateTime.day().month().year().hour().minute().second())
@@ -252,8 +255,8 @@ struct SchedulerView: View {
         }
         let t = text.trimmed
         let attached = imageFile
-        guard !t.isEmpty || attached != nil else {
-            alertText = "Vui lòng nhập nội dung hoặc chọn ảnh."
+        guard !t.isEmpty || attached != nil || sendLike else {
+            alertText = "Vui lòng nhập nội dung, chọn ảnh hoặc bật cảm xúc nhanh."
             return
         }
         guard date > Date() else {
@@ -267,10 +270,11 @@ struct SchedulerView: View {
                 return
             }
             store.addSchedule(chatID: c.id, senderID: sender, text: t, imageFile: attached, date: date,
-                              replyToID: replyToID)
+                              replyToID: replyToID, isLike: sendLike)
             text = ""
             imageFile = nil
             replyToID = nil
+            sendLike = false
             alertText = "Đã lưu lịch. Đến giờ sẽ có thông báo và tin nhắn xuất hiện trong đoạn chat."
         }
     }
@@ -326,7 +330,8 @@ struct RulesView: View {
                                 }
                             }
                             Text("Trả lời" + (r.quoteReply == true ? " (quote)" : "") + ": "
-                                 + r.replies.joined(separator: " / ") + (r.imageFile != nil ? " + 🖼 Ảnh" : ""))
+                                 + r.replies.joined(separator: " / ") + (r.imageFile != nil ? " + 🖼 Ảnh" : "")
+                                 + (r.sendLike == true ? " + 👍" : ""))
                                 .font(.footnote)
                                 .foregroundColor(.gray)
                                 .lineLimit(2)
@@ -369,6 +374,7 @@ struct RuleEditor: View {
     @State private var repliesText = ""
     @State private var imageFile: String? = nil
     @State private var quoteReply = false
+    @State private var sendLike = false
     @State private var enabled = true
 
     private var isExisting: Bool {
@@ -401,6 +407,7 @@ struct RuleEditor: View {
                             Text(p.name).tag(p.id as UUID?)
                         }
                     }
+                    Toggle("Gửi thêm cảm xúc nhanh", isOn: $sendLike)
                     Toggle("Trả lời trực tiếp (quote) tin nhắn của tôi", isOn: $quoteReply)
                     Toggle("Đang bật", isOn: $enabled)
                 }
@@ -428,10 +435,11 @@ struct RuleEditor: View {
                             .filter { !$0.isEmpty }
                         store.saveRule(AutoRule(id: ruleID, chatID: chatID, senderID: senderID,
                                                 trigger: trigger.trimmed, replies: lines, enabled: enabled,
-                                                imageFile: imageFile, quoteReply: quoteReply))
+                                                imageFile: imageFile, quoteReply: quoteReply,
+                                                sendLike: sendLike))
                         dismiss()
                     }
-                    .disabled(trigger.trimmed.isEmpty || (repliesText.trimmed.isEmpty && imageFile == nil))
+                    .disabled(trigger.trimmed.isEmpty || (repliesText.trimmed.isEmpty && imageFile == nil && !sendLike))
                 }
             }
             .onAppear {
@@ -442,6 +450,7 @@ struct RuleEditor: View {
                     repliesText = r.replies.joined(separator: "\n")
                     imageFile = r.imageFile
                     quoteReply = r.quoteReply == true
+                    sendLike = r.sendLike == true
                     enabled = r.enabled
                 }
             }
