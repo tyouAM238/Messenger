@@ -159,7 +159,7 @@ struct Chat: Identifiable, Codable, Equatable {
     var themeIndex: Int = 0
     var backgroundIndex: Int = 0
     var backgroundFile: String?
-    var quickEmoji: String = "👍"
+    var quickEmoji: String = likeToken
     var nicknames: [String: String] = [:]
     var created = Date()
 
@@ -175,6 +175,7 @@ struct AutoRule: Identifiable, Codable, Equatable {
     var enabled: Bool = true
     var imageFile: String?
     var quoteReply: Bool?
+    var sendLike: Bool?
 }
 
 struct Schedule: Identifiable, Codable, Equatable {
@@ -187,6 +188,7 @@ struct Schedule: Identifiable, Codable, Equatable {
     var delivered: Bool = false
     var imageFile: String?
     var replyToID: UUID?
+    var isLike: Bool?
 }
 
 struct PlannedItem {
@@ -210,6 +212,7 @@ struct AppData: Codable {
     var rules: [AutoRule] = []
     var schedules: [Schedule] = []
     var chatOrder: [UUID]?
+    var savedBackgrounds: [String]?
 }
 
 let likeToken = "LIKE"
@@ -351,6 +354,13 @@ final class Store: ObservableObject {
         }
         NotificationDelegate.shared.store = self
         assignMissingNoteColors()
+        for c in data.chats {
+            if let f = c.backgroundFile, !(data.savedBackgrounds ?? []).contains(f) {
+                var list = data.savedBackgrounds ?? []
+                list.append(f)
+                data.savedBackgrounds = list
+            }
+        }
     }
 
     // Chọn màu khung ghi chú ít bị trùng nhất với các ghi chú nhạc đang có
@@ -599,8 +609,20 @@ final class Store: ObservableObject {
         appendSystem(id, "Bạn đã thay đổi chủ đề của đoạn chat thành \(name).")
     }
 
+    func rememberBackground(_ file: String) {
+        var list = data.savedBackgrounds ?? []
+        list.removeAll { $0 == file }
+        list.insert(file, at: 0)
+        data.savedBackgrounds = list
+    }
+
+    func removeSavedBackground(_ file: String) {
+        data.savedBackgrounds = (data.savedBackgrounds ?? []).filter { $0 != file }
+    }
+
     func setBackgroundImage(_ id: UUID, file: String?) {
         guard let i = idx(id) else { return }
+        if let f = file { rememberBackground(f) }
         data.chats[i].backgroundFile = file
         if file != nil { appendSystem(id, "Bạn đã thay đổi hình nền của đoạn chat.") }
     }
@@ -755,7 +777,8 @@ final class Store: ObservableObject {
         let lines = rule.replies.map { $0.trimmed }.filter { !$0.isEmpty }
         let image = rule.imageFile
         let quote = rule.quoteReply == true
-        if lines.isEmpty && image == nil { return }
+        let likeToo = rule.sendLike == true
+        if lines.isEmpty && image == nil && !likeToo { return }
         Task { @MainActor in
             for (n, line) in lines.enumerated() {
                 await self.simulateReply(chatID: chatID, senderID: replier, text: line, imageFile: nil,
@@ -765,21 +788,31 @@ final class Store: ObservableObject {
                 await self.simulateReply(chatID: chatID, senderID: replier, text: "", imageFile: img,
                                          replyTo: (lines.isEmpty && quote) ? triggerID : nil)
             }
+            if likeToo {
+                await self.simulateReply(chatID: chatID, senderID: replier, text: "", imageFile: nil,
+                                         replyTo: (lines.isEmpty && image == nil && quote) ? triggerID : nil,
+                                         isLike: true)
+            }
         }
     }
 
     @MainActor
     private func simulateReply(chatID: UUID, senderID: UUID, text: String, imageFile: String?,
-                               replyTo: UUID?) async {
+                               replyTo: UUID?, isLike: Bool = false) async {
         let readDelay = Double.random(in: 0.8...1.6)
         try? await Task.sleep(nanoseconds: UInt64(readDelay * 1_000_000_000))
         markSeen(chatID)
         withAnimation(.easeOut(duration: 0.2)) { typing[chatID] = senderID }
-        let seconds = imageFile != nil ? 1.5 : Store.typingDuration(for: text)
+        let seconds = isLike ? 1.0 : (imageFile != nil ? 1.5 : Store.typingDuration(for: text))
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-        withAnimation(.easeOut(duration: 0.2)) { typing[chatID] = nil }
-        appendMessage(chatID, Message(senderID: senderID, text: text, imageFile: imageFile,
-                                      date: Date(), replyTo: replyTo))
+        typing[chatID] = nil
+        if isLike {
+            let q = chat(chatID)?.quickEmoji ?? likeToken
+            appendMessage(chatID, Message(senderID: senderID, text: q, date: Date(), isLike: true))
+        } else {
+            appendMessage(chatID, Message(senderID: senderID, text: text, imageFile: imageFile,
+                                          date: Date(), replyTo: replyTo))
+        }
     }
 
     // MARK: Quy tắc, lịch
@@ -801,7 +834,7 @@ final class Store: ObservableObject {
     }
 
     func addSchedule(chatID: UUID, senderID: UUID, text: String, imageFile: String?, date: Date,
-                     replyToID: UUID? = nil) {
+                     replyToID: UUID? = nil, isLike: Bool = false) {
         let base = Store.minuteStart(date)
         let now = Date()
         if !text.isEmpty {
@@ -811,6 +844,10 @@ final class Store: ObservableObject {
         if let f = imageFile {
             data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: "", date: base,
                                            created: now.addingTimeInterval(0.001), imageFile: f))
+        }
+        if isLike {
+            data.schedules.append(Schedule(chatID: chatID, senderID: senderID, text: "", date: base,
+                                           created: now.addingTimeInterval(0.002), isLike: true))
         }
         syncNotifications()
     }
@@ -834,7 +871,7 @@ final class Store: ObservableObject {
                 if i == 0 {
                     result[s.id] = PlannedItem(fire: fire, typingStart: nil)
                 } else {
-                    let typingLen = s.imageFile != nil ? 1.5 : Store.typingDuration(for: s.text)
+                    let typingLen = s.isLike == true ? 1.0 : (s.imageFile != nil ? 1.5 : Store.typingDuration(for: s.text))
                     let start = fire.addingTimeInterval(0.8)
                     fire = start.addingTimeInterval(typingLen)
                     result[s.id] = PlannedItem(fire: fire, typingStart: start)
@@ -855,7 +892,10 @@ final class Store: ObservableObject {
             guard let item = planned[s.id] else { continue }
             if item.fire <= now {
                 data.schedules[i].delivered = true
-                if !s.text.isEmpty {
+                if s.isLike == true {
+                    let q = chat(s.chatID)?.quickEmoji ?? likeToken
+                    appendMessage(s.chatID, Message(senderID: s.senderID, text: q, date: item.fire, isLike: true))
+                } else if !s.text.isEmpty {
                     appendMessage(s.chatID, Message(senderID: s.senderID, text: s.text, date: item.fire,
                                                     replyTo: s.replyToID))
                 }
@@ -890,7 +930,11 @@ final class Store: ObservableObject {
         for (s, fire) in pending {
             guard let c = chat(s.chatID), !c.muted else { continue }
             let sub = c.kind == .group ? "Đến " + title(c) : ""
-            let body = s.text.isEmpty ? "Đã gửi một ảnh." : s.text
+            var body = s.text.isEmpty ? "Đã gửi một ảnh." : s.text
+            if s.isLike == true {
+                let q = c.quickEmoji
+                body = (q == likeToken || q.isEmpty) ? "👍" : q
+            }
             items.append(PendingNotification(
                 id: s.id.uuidString,
                 title: displayName(c, s.senderID),
