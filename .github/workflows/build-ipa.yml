@@ -1,4 +1,3 @@
-
 name: Build IPA
 
 on:
@@ -9,30 +8,19 @@ on:
 permissions:
   contents: write
 
-# Giữ các lần build trong hàng đợi, không tự hủy lần trước
-concurrency:
-  group: build-ipa-${{ github.ref }}
-  queue: max
-
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 45
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Tạo icon và asset catalog
         run: |
           mkdir -p Assets.xcassets/AppIcon.appiconset
-
-          base64 -D < icon.b64 > Assets.xcassets/AppIcon.appiconset/icon-1024.png
-
+          base64 --decode < icon.b64 > Assets.xcassets/AppIcon.appiconset/icon-1024.png
           cat > Assets.xcassets/Contents.json <<'JSON'
           {"info":{"author":"xcode","version":1}}
           JSON
-
           cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
           {"images":[{"filename":"icon-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
           JSON
@@ -44,38 +32,21 @@ jobs:
 
       - name: Build (chưa ký)
         run: |
-          xcodebuild \
-            -project Messenger.xcodeproj \
-            -scheme Messenger \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
+          xcodebuild -project Messenger.xcodeproj -scheme Messenger \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
       - name: Đóng gói IPA
         run: |
-          mkdir -p Payload
-
-          APP_PATH="build/Build/Products/Release-iphoneos/Messenger.app"
-
-          test -d "$APP_PATH" || {
-            echo "Không tìm thấy Messenger.app"
-            exit 1
-          }
-
-          cp -R "$APP_PATH" Payload/
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Messenger.app Payload/
           zip -qr Messenger.ipa Payload
 
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: Messenger-ipa
           path: Messenger.ipa
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Tạo Release để tải trực tiếp
         env:
