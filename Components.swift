@@ -68,29 +68,39 @@ struct FacebookLogo: View {
     }
 }
 
+// Ba chấm "đang nhập": kích thước và chuyển động đo từ Messenger gốc
+// (chấm nhảy lần lượt trái → phải, cách nhau 0,1 giây, chu kỳ 1,7 giây)
 struct TypingDots: View {
-    @State private var phase = 0
-    private let timer = Timer.publish(every: 0.35, on: .main, in: .common).autoconnect()
+    @State private var start = Date().addingTimeInterval(0.25)
+
+    private let cycle = 1.7
+    private let hopDuration = 0.5
+    private let amplitudes: [Double] = [8, 7, 6]
+
+    private func hop(_ t: Double, _ i: Int) -> CGFloat {
+        let p = (t - Double(i) * 0.1) / hopDuration
+        if p <= 0 || p >= 1 { return 0 }
+        return CGFloat(amplitudes[i] * pow(sin(Double.pi * p), 0.8))
+    }
 
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<3, id: \.self) { i in
-                Circle()
-                    .fill(Color(white: 0.75))
-                    .frame(width: 8, height: 8)
-                    .offset(y: phase == i ? -4 : 0)
-                    .opacity(phase == i ? 1.0 : 0.5)
+        TimelineView(.animation) { ctx in
+            let e = ctx.date.timeIntervalSince(start)
+            let t: Double = e < 0 ? -1 : e.truncatingRemainder(dividingBy: cycle)
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle()
+                        .fill(Color(white: 0.72))
+                        .frame(width: 6, height: 6)
+                        .offset(y: -hop(t, i))
+                }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .background(Color(white: 0.2))
+            .clipShape(Capsule())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 15)
-        .background(Color(white: 0.2))
-        .clipShape(Capsule())
-        .onReceive(timer) { _ in
-            withAnimation(.easeInOut(duration: 0.3)) {
-                phase = (phase + 1) % 3
-            }
-        }
+        .onAppear { start = Date().addingTimeInterval(0.25) }
     }
 }
 
@@ -234,7 +244,7 @@ struct QuickEmojiView: View {
     var body: some View {
         if token.isEmpty || token == likeToken {
             Image(systemName: "hand.thumbsup.fill")
-                .font(.system(size: size * 0.9))
+                .font(.system(size: size * 0.78))
                 .foregroundColor(color)
         } else {
             Text(token).font(.system(size: size))
@@ -394,5 +404,54 @@ enum EmojiCatalog {
             }
         }
         return out
+    }
+}
+
+// Vuốt trái → phải trên tin nhắn để trả lời nhanh
+struct SwipeToReply: ViewModifier {
+    var enabled: Bool
+    var onReply: () -> Void
+    @State private var dx: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: dx)
+            .overlay(alignment: .leading) {
+                if dx > 8 {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.system(size: 14))
+                        .foregroundColor(.gray)
+                        .opacity(min(1.0, Double(dx) / 45.0))
+                        .offset(x: -26)
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 18)
+                    .onChanged { v in
+                        guard enabled else { return }
+                        if abs(v.translation.width) > abs(v.translation.height) * 1.5 {
+                            dx = max(0, min(v.translation.width * 0.6, 60))
+                        }
+                    }
+                    .onEnded { v in
+                        if enabled && v.translation.width > 70 && abs(v.translation.height) < 40 {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onReply()
+                        }
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { dx = 0 }
+                    }
+            )
+    }
+}
+
+// Cho phép vuốt từ mép trái sang phải để thoát đoạn chat (dù đã ẩn nút Back)
+extension UINavigationController: UIGestureRecognizerDelegate {
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        return viewControllers.count > 1
     }
 }
