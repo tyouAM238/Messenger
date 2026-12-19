@@ -219,8 +219,20 @@ let likeToken = "LIKE"
 
 // MARK: - Giao diện chat (màu, nền)
 
-let chatThemeNames = ["Mặc định", "Tím", "Hồng", "Xanh lá", "Cam", "Đỏ", "Xanh ngọc", "Vàng"]
-let chatThemeColors: [UInt32] = [0x4460FF, 0x8A5CF6, 0xF0508C, 0x2EB872, 0xF08C2E, 0xE5484D, 0x1CB5C8, 0xD9A400]
+let chatThemeNames = ["Mặc định", "Tím", "Hồng", "Xanh lá", "Cam", "Đỏ", "Xanh ngọc", "Vàng",
+                      "Nâu trà sữa", "Nâu cà phê", "Hồng phấn", "Hồng đậm", "Tím oải hương", "Tím than",
+                      "Xanh đậm", "Xanh đen", "Xanh rêu", "Đỏ rượu", "Xám than", "Be kem"]
+let chatThemeColors: [UInt32] = [0x4460FF, 0x8A5CF6, 0xF0508C, 0x2EB872, 0xF08C2E, 0xE5484D, 0x1CB5C8, 0xD9A400,
+                                 0xC38D5B, 0x8B5A3C, 0xF9A8D4, 0xE0457B, 0xBBAEFB, 0x5B3FBF,
+                                 0x1E4FA8, 0x1F3A4D, 0x0F766E, 0x9F1239, 0x4B5563, 0xE9D8A6]
+// Màu khung tin nhắn của người kia theo từng chủ đề
+let chatThemeTheirs: [UInt32] = [0x333333, 0x333333, 0x333333, 0x333333, 0x333333, 0x333333, 0x333333, 0x333333,
+                                 0x3E2A14, 0x2B1C12, 0x4A1230, 0x4A1030, 0x222B4A, 0x2A1B4D,
+                                 0x0F2747, 0x111C26, 0x0B2F2C, 0x3B0A1A, 0x1F2937, 0x3A3320]
+// Chủ đề có khung sáng → chữ đen
+let chatThemeDarkText: [Bool] = [false, false, false, false, false, false, false, false,
+                                 false, false, true, false, true, false,
+                                 false, false, false, false, false, true]
 
 let chatBackgroundNames = ["Tối", "Đêm", "Hoàng hôn", "Biển", "Hồng tối", "Rừng"]
 let chatBackgroundColors: [[UInt32]] = [
