@@ -455,3 +455,21 @@ extension UINavigationController: UIGestureRecognizerDelegate {
         return viewControllers.count > 1
     }
 }
+
+// Tin nhắn chỉ có emoji: không đóng khung, cỡ chữ lớn (như cảm xúc nhanh)
+func emojiOnlySize(_ text: String) -> CGFloat? {
+    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty, t.count <= 3 else { return nil }
+    for ch in t {
+        guard let first = ch.unicodeScalars.first else { return nil }
+        let p = first.properties
+        let isEmoji = p.isEmojiPresentation || (p.isEmoji && first.value > 0xFF)
+        if !isEmoji { return nil }
+    }
+    return t.count == 1 ? 46 : (t.count == 2 ? 40 : 34)
+}
+
+func screenSafeInsets() -> UIEdgeInsets {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    return scene?.windows.first(where: { $0.isKeyWindow })?.safeAreaInsets ?? .zero
+}
