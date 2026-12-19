@@ -31,6 +31,7 @@ struct ChatView: View {
     @State private var showMoreReactions = false
     @State private var moreReactionTarget: UUID? = nil
     @State private var overlayFrame: CGRect = .zero
+    @FocusState private var inputFocused: Bool
 
     init(chatID: UUID) {
         self.chatID = chatID
@@ -183,7 +184,7 @@ struct ChatView: View {
         .foregroundColor(themeColor(chat))
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.black.opacity(0.35))
+        .background(Color.clear)
     }
 
     // MARK: Tin nhắn
@@ -212,6 +213,14 @@ struct ChatView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
             }
+            .mask(
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [Color.black.opacity(0.0), Color.black],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 20)
+                    Rectangle()
+                }
+            )
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded {
                 hideKeyboard()
@@ -224,6 +233,7 @@ struct ChatView: View {
             }
             .onChange(of: chat.messages.count) { _ in scrollToBottom(proxy, animated: true) }
             .onChange(of: store.typing[chatID]) { _ in scrollToBottom(proxy, animated: true) }
+            .onChange(of: statusShownFor) { _ in scrollToBottom(proxy, animated: true) }
         }
         .task(id: lastMineID) {
             let previousShown = statusShownFor
@@ -280,6 +290,7 @@ struct ChatView: View {
             || next!.date.timeIntervalSince(m.date) > 3600 || next!.system == true
         let original: Message? = m.replyTo.flatMap { rid in chat.messages.first(where: { $0.id == rid }) }
         let hasReactions = !(m.reactions ?? [:]).isEmpty
+        let showName = chat.kind == .group && !mine && firstOfRun && m.system != true
 
         if showTime {
             Button {
@@ -302,6 +313,15 @@ struct ChatView: View {
                 .padding(.vertical, 8)
                 .padding(.horizontal, 20)
         } else {
+            if showName {
+                Text(store.displayName(chat, m.senderID))
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(white: 0.78))
+                    .lineLimit(1)
+                    .padding(.leading, selecting ? 74 : 46)
+                    .padding(.top, prev != nil ? 8 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(alignment: .bottom, spacing: 6) {
                 if selecting {
                     Image(systemName: selected.contains(m.id) ? "checkmark.circle.fill" : "circle")
@@ -333,9 +353,12 @@ struct ChatView: View {
                 }
                 if !mine { Spacer(minLength: 60) }
             }
-            .padding(.top, (firstOfRun && prev != nil) ? 6 : 0)
+            .padding(.top, (firstOfRun && prev != nil && !showName) ? 6 : (showName ? 2 : 0))
             .padding(.bottom, hasReactions ? 16 : 0)
-            .modifier(SwipeToReply(enabled: !selecting, onReply: { replying = m.id }))
+            .modifier(SwipeToReply(enabled: !selecting, onReply: {
+                replying = m.id
+                inputFocused = true
+            }))
             .contentShape(Rectangle())
             .onTapGesture {
                 if selecting { toggleSelect(m.id) }
@@ -647,6 +670,7 @@ struct ChatView: View {
             menuRow("Trả lời", "arrowshape.turn.up.left") {
                 replying = m.id
                 closeOverlay()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { inputFocused = true }
             }
             Divider().background(Color(white: 0.3))
             if !m.text.isEmpty && !m.isLike {
@@ -742,6 +766,7 @@ struct ChatView: View {
                     TextField("Aa", text: $text, axis: .vertical)
                         .lineLimit(1...5)
                         .foregroundColor(.white)
+                        .focused($inputFocused)
                     if empty {
                         Button {
                             if chat.kind == .person, let pid = chat.personID {
@@ -793,7 +818,7 @@ struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
-        .background(Color.black.opacity(0.25))
+        .background(Color.clear)
     }
 
     // Bảng hiện ra khi bấm dấu + (như ảnh Messenger mới)
