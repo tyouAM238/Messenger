@@ -30,6 +30,7 @@ struct ChatView: View {
     @State private var reactionSheet: IDBox? = nil
     @State private var showMoreReactions = false
     @State private var moreReactionTarget: UUID? = nil
+    @State private var overlayFrame: CGRect = .zero
 
     init(chatID: UUID) {
         self.chatID = chatID
@@ -46,6 +47,18 @@ struct ChatView: View {
     private func themeColor(_ chat: Chat) -> Color {
         let i = min(max(chat.themeIndex, 0), chatThemeColors.count - 1)
         return Color(hex: chatThemeColors[i])
+    }
+
+    private func themeIdx(_ chat: Chat) -> Int {
+        min(max(chat.themeIndex, 0), chatThemeColors.count - 1)
+    }
+
+    private func themeTheirs(_ chat: Chat) -> Color {
+        Color(hex: chatThemeTheirs[themeIdx(chat)])
+    }
+
+    private func themeMineText(_ chat: Chat) -> Color {
+        chatThemeDarkText[themeIdx(chat)] ? Color.black : Color.white
     }
 
     @ViewBuilder
@@ -90,7 +103,8 @@ struct ChatView: View {
             TimeEditSheet(chatID: chatID, messageID: box.id)
         }
         .sheet(item: $reactionSheet) { box in
-            ReactionsSheet(chatID: chatID, messageID: box.id)
+            ReactionsSheet(chatID: chatID, messageID: box.id,
+                           currentKey: composerSender?.uuidString ?? "me")
         }
         .sheet(isPresented: $showSenderSheet) {
             SenderSheet(chatID: chatID, selection: $composerSender)
@@ -205,6 +219,9 @@ struct ChatView: View {
                 showPlus = false
             })
             .onAppear { scrollToBottom(proxy, animated: false) }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                scrollToBottom(proxy, animated: true)
+            }
             .onChange(of: chat.messages.count) { _ in scrollToBottom(proxy, animated: true) }
             .onChange(of: store.typing[chatID]) { _ in scrollToBottom(proxy, animated: true) }
         }
@@ -217,10 +234,10 @@ struct ChatView: View {
             if previousShown != nil && previousShown != id {
                 // Tin mới hiện ra bên dưới nhãn "Đã gửi" cũ (bị tách ra),
                 // rồi nhãn cũ mờ đi, thu gọn và tin mới trượt lên nối liền tin trước.
-                try? await Task.sleep(nanoseconds: 150_000_000)
+                try? await Task.sleep(nanoseconds: 320_000_000)
                 if Task.isCancelled { return }
-                withAnimation(.easeInOut(duration: 0.22)) { statusShownFor = nil }
-                try? await Task.sleep(nanoseconds: 260_000_000)
+                withAnimation(.easeInOut(duration: 0.34)) { statusShownFor = nil }
+                try? await Task.sleep(nanoseconds: 400_000_000)
             } else {
                 statusShownFor = nil
                 try? await Task.sleep(nanoseconds: 450_000_000)
@@ -451,6 +468,8 @@ struct ChatView: View {
                     .overlay(shape.stroke(Color(white: 0.4), lineWidth: 1))
             } else if m.isLike {
                 QuickEmojiView(token: m.text, color: themeColor(chat), size: 46)
+            } else if m.imageFile == nil, let big = emojiOnlySize(m.text) {
+                Text(m.text.trimmingCharacters(in: .whitespacesAndNewlines)).font(.system(size: big))
             } else if let file = m.imageFile, let img = ImageStore.load(file) {
                 Image(uiImage: img)
                     .resizable()
@@ -459,10 +478,10 @@ struct ChatView: View {
                     .clipShape(shape)
             } else {
                 Text(m.text)
-                    .foregroundColor(.white)
+                    .foregroundColor(mine ? themeMineText(chat) : Color.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(mine ? themeColor(chat) : Color(white: 0.2))
+                    .background(mine ? themeColor(chat) : themeTheirs(chat))
                     .clipShape(shape)
             }
         }
@@ -470,13 +489,26 @@ struct ChatView: View {
 
     private func bubble(_ chat: Chat, _ m: Message, _ mine: Bool, _ first: Bool, _ last: Bool) -> some View {
         bubbleContent(chat, m, mine, first, last)
-            .onLongPressGesture(minimumDuration: 0.3) {
-                if selecting { return }
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                hideKeyboard()
-                withAnimation(.easeOut(duration: 0.2)) { overlayMessage = m.id }
-                DispatchQueue.main.async { barAppeared = true }
-            }
+            .overlay(
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 0.3) {
+                            if selecting { return }
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            hideKeyboard()
+                            overlayFrame = geo.frame(in: .global)
+                            withAnimation(.easeOut(duration: 0.2)) { overlayMessage = m.id }
+                            DispatchQueue.main.async { barAppeared = true }
+                        }
+                        .onTapGesture(count: 2) {
+                            if !selecting { reactTo(m.id, "❤️") }
+                        }
+                        .onTapGesture {
+                            if selecting { toggleSelect(m.id) }
+                        }
+                }
+            )
     }
 
     // MARK: Menu khi nhấn giữ tin nhắn (thả cảm xúc, trả lời, sao chép...)
@@ -501,21 +533,58 @@ struct ChatView: View {
         }
     }
 
+    private struct OverlayLayout {
+        var bubbleX: CGFloat
+        var bubbleY: CGFloat
+        var barX: CGFloat
+        var menuX: CGFloat
+    }
+
+    private func overlayLayout(size: CGSize, origin: CGPoint, mine: Bool, rows: Int) -> OverlayLayout {
+        let f = overlayFrame
+        let barW: CGFloat = 342
+        let barH: CGFloat = 54
+        let menuW: CGFloat = 250
+        let menuH = CGFloat(rows) * 45
+        let gap: CGFloat = 10
+        let insets = screenSafeInsets()
+        let topLimit = insets.top + 8
+        let bottomLimit = size.height - insets.bottom - 8
+        let bx = f.minX - origin.x
+        let by0 = f.minY - origin.y
+        var dy: CGFloat = 0
+        if by0 - barH - gap < topLimit {
+            dy = topLimit - (by0 - barH - gap)
+        }
+        if by0 + dy + f.height + gap + menuH > bottomLimit {
+            dy = bottomLimit - (by0 + f.height + gap + menuH)
+        }
+        let barX = min(max(mine ? bx + f.width - barW : bx, 8), size.width - barW - 8)
+        let menuX = min(max(mine ? bx + f.width - menuW : bx, 8), size.width - menuW - 8)
+        return OverlayLayout(bubbleX: bx, bubbleY: by0 + dy, barX: barX, menuX: menuX)
+    }
+
     private func actionOverlay(_ chat: Chat, _ m: Message) -> some View {
         let mine = m.senderID == nil
-        return ZStack {
-            Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
-            Color.black.opacity(0.4).ignoresSafeArea()
-            VStack(alignment: mine ? .trailing : .leading, spacing: 12) {
-                Spacer()
+        let rows = (!m.text.isEmpty && !m.isLike) ? 5 : 4
+        return GeometryReader { geo in
+            let origin = geo.frame(in: .global).origin
+            let L = overlayLayout(size: geo.size, origin: origin, mine: mine, rows: rows)
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(.ultraThinMaterial)
+                Color.black.opacity(0.4)
                 reactionBar(m)
+                    .frame(width: 342, height: 54)
+                    .offset(x: L.barX, y: L.bubbleY - 54 - 10)
                 bubbleContent(chat, m, mine, true, true)
+                    .frame(width: overlayFrame.width, height: overlayFrame.height)
+                    .offset(x: L.bubbleX, y: L.bubbleY)
                 menuCard(chat, m)
-                Spacer()
+                    .offset(x: L.menuX, y: L.bubbleY + overlayFrame.height + 10)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
+        .ignoresSafeArea()
         .contentShape(Rectangle())
         .onTapGesture { closeOverlay() }
         .transition(.opacity)
@@ -523,13 +592,13 @@ struct ChatView: View {
 
     private func reactionBar(_ m: Message) -> some View {
         let emojis = ["❤️", "😆", "😮", "😢", "😡", "👍"]
-        return HStack(spacing: 14) {
+        return HStack(spacing: 10) {
             ForEach(Array(emojis.enumerated()), id: \.offset) { i, e in
                 Button {
                     reactTo(m.id, e)
                 } label: {
                     Text(e)
-                        .font(.system(size: 30))
+                        .font(.system(size: 26))
                         .scaleEffect(barAppeared ? 1.0 : 0.1)
                         .animation(.spring(response: 0.4, dampingFraction: 0.55).delay(Double(i) * 0.035),
                                    value: barAppeared)
@@ -675,7 +744,12 @@ struct ChatView: View {
                         .foregroundColor(.white)
                     if empty {
                         Button {
-                            showSenderSheet = true
+                            if chat.kind == .person, let pid = chat.personID {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                composerSender = (composerSender == nil) ? pid : nil
+                            } else {
+                                showSenderSheet = true
+                            }
                         } label: {
                             senderIcon(chat)
                         }
@@ -1521,17 +1595,36 @@ struct SenderSheet: View {
 struct ReactionsSheet: View {
     let chatID: UUID
     let messageID: UUID
+    let currentKey: String
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
 
-    init(chatID: UUID, messageID: UUID) {
+    init(chatID: UUID, messageID: UUID, currentKey: String) {
         self.chatID = chatID
         self.messageID = messageID
+        self.currentKey = currentKey
     }
 
     private func personFor(_ key: String) -> Person? {
         if key == "me" { return nil }
         return store.person(UUID(uuidString: key))
+    }
+
+    private func rowContent(_ item: (key: String, value: String), canRemove: Bool) -> some View {
+        let isMe = item.key == "me"
+        let p = personFor(item.key)
+        return HStack(spacing: 12) {
+            AvatarView(file: isMe ? store.data.me.avatarFile : p?.avatarFile, size: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isMe ? store.data.me.name : (p?.name ?? "Người dùng"))
+                    .foregroundColor(.primary)
+                if canRemove {
+                    Text("Nhấn để gỡ").font(.caption).foregroundColor(.gray)
+                }
+            }
+            Spacer()
+            Text(item.value).font(.system(size: 26))
+        }
     }
 
     var body: some View {
@@ -1544,25 +1637,15 @@ struct ReactionsSheet: View {
                     Text("Chưa có cảm xúc nào.").foregroundColor(.gray)
                 }
                 ForEach(items, id: \.key) { item in
-                    let isMe = item.key == "me"
-                    let p = personFor(item.key)
-                    Button {
-                        if isMe {
-                            store.toggleReaction(chatID, messageID: messageID, reactor: "me", emoji: item.value)
-                        } else {
+                    if item.key == currentKey {
+                        Button {
                             store.toggleReaction(chatID, messageID: messageID, reactor: item.key, emoji: item.value)
+                            dismiss()
+                        } label: {
+                            rowContent(item, canRemove: true)
                         }
-                    } label: {
-                        HStack(spacing: 12) {
-                            AvatarView(file: isMe ? store.data.me.avatarFile : p?.avatarFile, size: 40)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(isMe ? store.data.me.name : (p?.name ?? "Người dùng"))
-                                    .foregroundColor(.primary)
-                                Text("Nhấn để gỡ").font(.caption).foregroundColor(.gray)
-                            }
-                            Spacer()
-                            Text(item.value).font(.system(size: 26))
-                        }
+                    } else {
+                        rowContent(item, canRemove: false)
                     }
                 }
             }
