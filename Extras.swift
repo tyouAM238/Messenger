@@ -15,6 +15,10 @@ struct PhotoViewer: View {
         store.chat(chatID)?.messages.filter { $0.imageFile != nil && $0.removed != true } ?? []
     }
 
+    private var isVideo: Bool {
+        photos.first(where: { $0.id == current })?.videoFile != nil
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -22,7 +26,8 @@ struct PhotoViewer: View {
                 ForEach(photos) { m in
                     Group {
                         if let v = m.videoFile {
-                            VideoPage(file: v)
+                            VideoPage(file: v, poster: ImageStore.load(m.imageFile),
+                                      isActive: current == m.id, showBars: showBars)
                         } else if let f = m.imageFile, let img = ImageStore.load(f) {
                             Image(uiImage: img).resizable().scaledToFit()
                         }
@@ -39,7 +44,9 @@ struct PhotoViewer: View {
             if showBars {
                 VStack {
                     HStack(spacing: 24) {
-                        Button { dismiss() } label: { Image(systemName: "chevron.left") }
+                        Button { dismiss() } label: {
+                            Image(systemName: isVideo ? "xmark" : "chevron.left")
+                        }
                         Spacer()
                         Image(systemName: "pencil")          // chỉ để trưng
                         Image(systemName: "arrow.down.to.line")
