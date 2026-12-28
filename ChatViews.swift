@@ -22,6 +22,8 @@ struct ChatView: View {
     @State private var showDeleteDialog = false
     @State private var editingTime: IDBox? = nil
     @State private var showPlus = false
+    @State private var galleryPicks: [PHAsset] = []
+    @State private var inlineVideo: UUID? = nil
     @State private var replying: UUID? = nil
     @State private var viewing: PhotoTarget? = nil
     @State private var listing: PhotoTarget? = nil
@@ -101,7 +103,7 @@ struct ChatView: View {
             }
         }
         .background(backgroundView(chat).ignoresSafeArea())
-        .fullScreenCover(item: $viewing) { t in
+        .fullScreenCover(item: $viewing, onDismiss: { inlineVideo = nil }) { t in
             PhotoViewer(chatID: chatID, reactor: composerSender?.uuidString ?? "me",
                         onReply: { replying = $0 }, current: t.id)
         }
@@ -165,6 +167,8 @@ struct ChatView: View {
         }
         .onDisappear {
             if store.openChatID == chatID { store.openChatID = nil }
+            inlineVideo = nil
+            VideoPlayerHub.shared.pauseAll()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             showPlus = false
@@ -548,16 +552,18 @@ struct ChatView: View {
             } else if m.imageFile == nil, let big = emojiOnlySize(m.text) {
                 Text(m.text.trimmingCharacters(in: .whitespacesAndNewlines)).font(.system(size: big))
             } else if let file = m.imageFile, let img = ImageStore.load(file) {
-                Image(uiImage: img)
-                    .resizable()
-                    .frame(width: img.size.width * min(240 / img.size.width, 320 / img.size.height),
-                           height: img.size.height * min(240 / img.size.width, 320 / img.size.height))
-                    .overlay {
-                        if m.videoFile != nil {
-                            Image(systemName: "play.circle.fill").font(.system(size: 46)).foregroundColor(.white)
-                        }
-                    }
-                    .clipShape(shape)
+                let k = min(240 / img.size.width, 320 / img.size.height)
+                let mediaSize = CGSize(width: img.size.width * k, height: img.size.height * k)
+                if let vf = m.videoFile {
+                    VideoBubble(file: vf, poster: img, size: mediaSize, inline: inlineVideo == m.id,
+                                onEnd: { if inlineVideo == m.id { inlineVideo = nil } })
+                        .clipShape(shape)
+                } else {
+                    Image(uiImage: img)
+                        .resizable()
+                        .frame(width: mediaSize.width, height: mediaSize.height)
+                        .clipShape(shape)
+                }
             } else {
                 Text(m.text)
                     .foregroundColor(mine ? themeMineText(chat) : Color.white)
@@ -626,10 +632,30 @@ struct ChatView: View {
                         .onTapGesture(count: 2) {
                             if !selecting { reactTo(m.id, "❤️") }
                         }
-                        .onTapGesture {
-                            if selecting { toggleSelect(m.id) }
-                            else if m.imageFile != nil { viewing = PhotoTarget(id: m.id) }
-                        }
+                        .gesture(
+                            SpatialTapGesture().onEnded { tap in
+                                if selecting { toggleSelect(m.id); return }
+                                guard m.imageFile != nil else { return }
+                                guard let vf = m.videoFile else { viewing = PhotoTarget(id: m.id); return }
+                                let size = geo.size
+                                if inlineVideo == m.id {
+                                    // đang phát: góc dưới trái = bật/tắt tiếng, chỗ khác = xem toàn màn hình
+                                    if tap.location.x < 48 && tap.location.y > size.height - 48 {
+                                        VideoPlayerHub.shared.player(vf).isMuted.toggle()
+                                    } else {
+                                        viewing = PhotoTarget(id: m.id)
+                                    }
+                                } else {
+                                    // chưa phát: bấm đúng nút play = phát tại chỗ, bấm lệch = xem toàn màn hình
+                                    let d = hypot(tap.location.x - size.width / 2, tap.location.y - size.height / 2)
+                                    if d <= 32 {
+                                        inlineVideo = m.id
+                                    } else {
+                                        viewing = PhotoTarget(id: m.id)
+                                    }
+                                }
+                            }
+                        )
                 }
             )
     }
@@ -844,13 +870,18 @@ struct ChatView: View {
 
     private func composer(_ chat: Chat) -> some View {
         let color = themeColor(chat)
-        let empty = text.trimmed.isEmpty
+        let hasPicks = !galleryPicks.isEmpty
+        let empty = text.trimmed.isEmpty && !hasPicks
         let replyTarget: Message? = replying.flatMap { rid in chat.messages.first(where: { $0.id == rid }) }
         return VStack(spacing: 0) {
             if let o = replyTarget {
                 replyBanner(chat, o)
             }
             HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
+                if hasPicks {
+                    PickedStrip(picks: $galleryPicks)
+                }
                 HStack(spacing: 10) {
                     Button {
                         showPlus.toggle()
@@ -863,7 +894,7 @@ struct ChatView: View {
                             .font(.system(size: 22, weight: .semibold))
                             .frame(width: 26)
                     }
-                    TextField("Aa", text: $text, axis: .vertical)
+                    TextField(hasPicks ? "Thêm chú thích hoặc gửi" : "Aa", text: $text, axis: .vertical)
                         .lineLimit(1...5)
                         .foregroundColor(.white)
                         .focused($inputFocused)
@@ -890,7 +921,7 @@ struct ChatView: View {
                     } else {
                         Image(systemName: "magnifyingglass").font(.system(size: 18))
                         Button {
-                            sendText()
+                            sendComposer()
                         } label: {
                             Image(systemName: "paperplane.fill")
                                 .font(.system(size: 15))
@@ -900,6 +931,7 @@ struct ChatView: View {
                                 .clipShape(Capsule())
                         }
                     }
+                }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -951,10 +983,20 @@ struct ChatView: View {
                 plusItem("gamecontroller.fill", "Game", Color(hex: 0x38BDF8))
                 plusItem("sparkles", "Tưởng tượng", .white)
             }
-            GalleryPanel { assets in sendAssets(assets) }
+            GalleryPanel(picks: $galleryPicks) { sendComposer() }
         }
         .background(Color(white: 0.13))
         .clipShape(BubbleShape(tl: 22, tr: 22, bl: 0, br: 0))
+    }
+
+    // Gửi các ảnh/video đã chọn (kèm chú thích nếu có nhập chữ)
+    private func sendComposer() {
+        if !galleryPicks.isEmpty {
+            let assets = galleryPicks
+            galleryPicks = []
+            sendAssets(assets)
+        }
+        if !text.trimmed.isEmpty { sendText() }
     }
 
     private func sendAssets(_ assets: [PHAsset]) {
