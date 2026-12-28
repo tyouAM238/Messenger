@@ -549,6 +549,18 @@ struct AssetThumb: View {
                 Color(white: 0.2)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if asset.mediaType == .video {
+                HStack(spacing: 3) {
+                    Image(systemName: "video.fill").font(.system(size: 9))
+                    Text(formatDuration(asset.duration)).font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.8), radius: 2)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 4)
+            }
+        }
         .onAppear { load() }
     }
 
@@ -567,29 +579,25 @@ struct AssetThumb: View {
 }
 
 struct GalleryPanel: View {
-    var onSend: ([PHAsset]) -> Void
+    // Các mục đã chọn nằm ở màn hình chat để hiện trên thanh nhập tin nhắn
+    @Binding var picks: [PHAsset]
+    var onSend: () -> Void
     @StateObject private var model = GalleryModel()
-    @State private var selected: [String] = []
 
-    init(onSend: @escaping ([PHAsset]) -> Void) {
-        self.onSend = onSend
-    }
-
-    private func toggle(_ id: String) {
-        if let i = selected.firstIndex(of: id) {
-            selected.remove(at: i)
-        } else if selected.count < 10 {
-            selected.append(id)
+    private func toggle(_ a: PHAsset) {
+        if let i = picks.firstIndex(where: { $0.localIdentifier == a.localIdentifier }) {
+            picks.remove(at: i)
+        } else if picks.count < 10 {
+            picks.append(a)
         }
     }
 
-    private func sendSelected() {
-        var list: [PHAsset] = []
-        for id in selected {
-            if let a = model.assets.first(where: { $0.localIdentifier == id }) { list.append(a) }
-        }
-        selected = []
-        onSend(list)
+    private var sendTitle: String {
+        let videos = picks.filter { $0.mediaType == .video }.count
+        let images = picks.count - videos
+        if videos == 0 { return "Gửi \(images) ảnh" }
+        if images == 0 { return "Gửi \(videos) video" }
+        return "Gửi \(picks.count)"
     }
 
     var body: some View {
@@ -605,7 +613,7 @@ struct GalleryPanel: View {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
                         ForEach(model.assets, id: \.localIdentifier) { a in
-                            let idx = selected.firstIndex(of: a.localIdentifier)
+                            let idx = picks.firstIndex(where: { $0.localIdentifier == a.localIdentifier })
                             Color(white: 0.2)
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay(AssetThumb(asset: a))
@@ -623,17 +631,17 @@ struct GalleryPanel: View {
                                 }
                                 .clipped()
                                 .contentShape(Rectangle())
-                                .onTapGesture { toggle(a.localIdentifier) }
+                                .onTapGesture { toggle(a) }
                         }
                     }
                 }
                 .frame(height: 270)
             }
-            if !selected.isEmpty {
+            if !picks.isEmpty {
                 Button {
-                    sendSelected()
+                    onSend()
                 } label: {
-                    Text("Gửi \(selected.count) ảnh")
+                    Text(sendTitle)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
@@ -646,5 +654,37 @@ struct GalleryPanel: View {
             }
         }
         .onAppear { model.load() }
+    }
+}
+
+
+// Các ảnh/video đã chọn, hiện trên thanh nhập tin nhắn; bấm dấu X để bỏ chọn
+struct PickedStrip: View {
+    @Binding var picks: [PHAsset]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(picks, id: \.localIdentifier) { a in
+                    AssetThumb(asset: a)
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(alignment: .topTrailing) {
+                            Button {
+                                picks.removeAll { $0.localIdentifier == a.localIdentifier }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 20, height: 20)
+                                    .background(Circle().fill(Color.black.opacity(0.7)))
+                                    .overlay(Circle().stroke(Color.white.opacity(0.5), lineWidth: 1))
+                            }
+                            .padding(3)
+                        }
+                }
+            }
+            .padding(.top, 2)
+        }
     }
 }
